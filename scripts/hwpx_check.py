@@ -3,7 +3,7 @@
 Run from any working directory:
     python hwpx_check.py text     FILE.hwpx
     python hwpx_check.py sections FILE.hwpx
-    python hwpx_check.py tables   FILE.hwpx
+    python hwpx_check.py tables   FILE.hwpx [--brief]
     python hwpx_check.py compare  BEFORE.hwpx AFTER.hwpx
     python hwpx_check.py manifest FILE.hwpx
 
@@ -116,6 +116,7 @@ def table_specs(path):
                     "part": name,
                     "rowCnt": int(tbl.get("rowCnt")),
                     "colCnt": int(tbl.get("colCnt")),
+                    "width": int(tbl.get("width") or 0),
                     "cells": cells,
                 })
         return tables
@@ -180,7 +181,14 @@ def main(argv):
             print("PROBLEM:", p)
         return 1 if problems else 0
     if cmd == "tables":
-        print(json.dumps(table_specs(path), ensure_ascii=False, indent=2))
+        specs = table_specs(path)
+        if "--brief" in argv[3:]:
+            for index, spec in enumerate(specs):
+                mm = spec["width"] * 25.4 / 7200
+                print(f"table {index}: {spec['part']} {spec['rowCnt']}x{spec['colCnt']} "
+                      f"width={spec['width']}HU ({mm:.1f}mm) cells={len(spec['cells'])}")
+        else:
+            print(json.dumps(specs, ensure_ascii=False, indent=2))
         return 0
     if cmd == "compare":
         if len(argv) < 4:

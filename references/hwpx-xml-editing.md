@@ -1,6 +1,6 @@
 # Direct HWPX XML editing
 
-HWPX is a ZIP container of OWPML XML, so text and style parts can be edited on any OS without Hangul. Rules adapted from [Canine89/hwpxskill](https://github.com/Canine89/hwpxskill). When Hangul reopens and re-saves the file after the edit (the COM round-trip route), it rebuilds layout and rewrites the ZIP itself; for standalone edits that never pass through Hangul, follow every rule below. Bundled helper: `scripts/hwpx_check.py` (text, tables, compare, manifest) runs from any directory with stdlib only.
+HWPX is a ZIP container of OWPML XML, so text and style parts can be edited on any OS without Hangul. Rules adapted from [Canine89/hwpxskill](https://github.com/Canine89/hwpxskill). When Hangul reopens and re-saves the file after the edit (the COM round-trip route), it rebuilds layout and rewrites the ZIP itself; for standalone edits that never pass through Hangul, follow every rule below. Bundled helpers run from any directory with stdlib only: `scripts/hwpx_check.py` (text, tables, compare, manifest) and `scripts/hwpx_edit.py` (one-shot cell replacement and table-width scaling with the verification gates below built in — prefer it for simple tasks).
 
 ## Container layout
 

@@ -7,7 +7,7 @@ description: Edit and inspect Hancom Hangul HWP and HWPX documents. Use when adj
 
 Programmatically control Hangul. This skill is self-contained: copy the folder to any machine and run from any working directory. COM automation requires Windows with Hancom Office Hangul (verified on Office NEO, HWP 9.6) and `pyhwpx`; without Hangul, use the Hangul-free routes below. Every recipe defines its helpers inline or points to a bundled helper under `scripts/`. Other recipes cite their source projects.
 
-Read the reference relevant to the task before writing new control logic:
+For tasks not covered by the fast path below, read only the relevant section of the reference before writing new control logic — locate it with `rg`/`Select-String` and read that range instead of loading whole reference files:
 
 - [control-recipes.md](references/control-recipes.md) — session, formatting, tables, width, quit/verify
 - [content-editing.md](references/content-editing.md) — COM text/table/picture/field editing (from hwp-mcp)
@@ -18,6 +18,22 @@ Bundled helpers (stdlib only, run from any directory):
 
 - `scripts/hwpx_check.py` — HWPX mixed-content text, numeric section order, per-cell geometry/text, before/after `compare`, manifest/spine validation.
 - `scripts/hwp_text.py` — HWP 5.0 binary text extraction without Hangul (needs `olefile`).
+- `scripts/hwpx_edit.py` — one-shot HWPX cell replacement and table-width scaling with built-in verification (no Hangul).
+
+## Fast path — one command for simple tasks
+
+For these tasks run the bundled command and stop; no reference reading is needed. `<skill>` is this folder. Edits never touch the source: each command writes a temp file, reopens it, verifies the change and preservation, then replaces the output (exit 0 = verified, 1 = verification failed and previous output kept, 2 = target/usage error).
+
+| Task | Command |
+|---|---|
+| Extract HWPX text | `python -B <skill>/scripts/hwpx_check.py text FILE.hwpx` |
+| Extract HWP text (needs `olefile`) | `python -B <skill>/scripts/hwp_text.py FILE.hwp --out out.txt` |
+| Replace text in one HWPX table cell | `python -B <skill>/scripts/hwpx_edit.py replace FILE.hwpx --cell 0:0:0 Draft Final` |
+| Set HWPX table width | `python -B <skill>/scripts/hwpx_edit.py width FILE.hwpx --table 0 --mm 150` |
+| Inspect tables briefly | `python -B <skill>/scripts/hwpx_check.py tables FILE.hwpx --brief` |
+| Verify any saved result | `python -B <skill>/scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx` |
+
+`--cell TABLE:ROW:COL` uses zero-based document-order indices (numeric section order). `replace` changes only the target cell and errors out if the text spans line breaks/controls; `width` skips when already within 30 HU. Use `--out` to choose the result path (default `<original>_edited.hwpx`). For HWP binary edits, COM formatting, pictures, or fields, use the references below.
 
 ## Version compatibility
 

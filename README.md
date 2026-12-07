@@ -5,7 +5,7 @@
 - **하이브리드 접근**: Windows COM 자동화(한글 엔진 직접 제어) + 한글 없이 HWPX XML 직접 편집
 - **자체 완결형**: 폴더 하나만 복사하면 어느 머신·어느 작업 디렉터리에서든 동작 (외부 저장소 의존 없음)
 - **검증 우선**: 모든 편집은 저장본을 다시 열어 확인하기 전까지 성공으로 간주하지 않음
-- **번들 스크립트**: 셀별 텍스트/병합 형상 비교, 숫자 섹션 순서, manifest/spine 검증, HWP 바이너리 텍스트 추출
+- **번들 스크립트**: 셀별 텍스트/병합 형상 비교, 숫자 섹션 순서, manifest/spine 검증, HWP 바이너리 텍스트 추출, 셀 치환·표 너비 단발성 편집(검증 내장)
 
 ## 요구 사항
 
@@ -46,6 +46,8 @@ python scripts/hwpx_check.py tables   FILE.hwpx      # 표/셀 주소·병합 �
 python scripts/hwpx_check.py compare  BEFORE.hwpx AFTER.hwpx   # 변경 감지 시 exit 1
 python scripts/hwpx_check.py manifest FILE.hwpx      # manifest/spine 구조 검증
 python scripts/hwp_text.py FILE.hwp --out out.txt    # HWP 5.0 텍스트 추출 + UTF-8 왕복 검증
+python scripts/hwpx_edit.py replace FILE.hwpx --cell 0:0:0 Draft Final  # 대상 셀만 치환 + 자동 검증
+python scripts/hwpx_edit.py width   FILE.hwpx --table 0 --mm 150        # 표 너비 조절 + 자동 검증
 ```
 
 ## 검증 원칙
@@ -67,6 +69,7 @@ references/
 scripts/
   hwpx_check.py                 HWPX 검증 헬퍼 (표준 라이브러리만)
   hwp_text.py                   HWP 텍스트 추출 (olefile)
+  hwpx_edit.py                  단발성 셀 치환/표 너비 편집 + 검증 (표준 라이브러리만)
 ```
 
 ## 참고 프로젝트
