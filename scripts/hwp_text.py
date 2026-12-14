@@ -3,9 +3,10 @@
 Run from any working directory:
     python hwp_text.py FILE.hwp [--out OUT.txt]
 
-Sections are returned in numeric order (Section2 before Section10). Consecutive
-literal code units are decoded together as UTF-16LE so supplementary characters
-(e.g. 𠮷 U+20BB7) survive a UTF-8 save. With --out, writes UTF-8 and re-reads it
+Sections are returned in numeric order (Section2 before Section10). Tabs stay
+tab characters and each paragraph ends with a newline. Consecutive literal code
+units are decoded together as UTF-16LE so supplementary characters (e.g. 𠮷
+U+20BB7) survive a UTF-8 save. With --out, writes UTF-8 and re-reads it
 to confirm the round-trip. Adapted from jkf87/hwp-mcp (MIT), src/tools/hwp_reader.py.
 """
 import argparse
@@ -33,6 +34,8 @@ def para_text(payload):
             out.append(payload[run_start:offset].decode("utf-16-le"))
             run_start = None
         if code in EXTENDED or code in INLINE:
+            if code == 9:
+                out.append("\t")
             offset += 16
         elif code in (10, 13):
             out.append("\n")

@@ -7,9 +7,11 @@ Run from any working directory:
     python hwpx_check.py compare  BEFORE.hwpx AFTER.hwpx
     python hwpx_check.py manifest FILE.hwpx
 
-`compare` exits 1 and prints differences when table geometry or per-cell text
-changed (including text moving between cells). `manifest` exits 1 on any
-structural problem. Import the functions to build custom verification gates.
+`text` prints one paragraph per line (table cells and other nested paragraphs
+included, in document order). `compare` exits 1 and prints differences when
+table geometry or per-cell text changed (including text moving between cells
+or paragraphs). `manifest` exits 1 on any structural problem. Import the
+functions to build custom verification gates.
 """
 import json
 import re
@@ -34,6 +36,55 @@ def run_text(node):
         parts.append(CHILD_TEXT.get(child.tag, ""))
         parts.append(child.tail or "")
     return "".join(parts)
+
+
+def para_lines(para, tables=True):
+    """Lines of text for one paragraph, nested paragraphs included.
+
+    The paragraph's own text is one line. Paragraphs nested inside it (table
+    cells, text boxes, notes) come before or after that line, depending on
+    which side of the first own text they sit in the XML. With tables=False,
+    nested tables are left out (their cells are reported as their own table).
+    """
+    own, before, after = [], [], []
+
+    def walk(node):
+        for child in node:
+            if child.tag == HP + "t":
+                own.append(run_text(child))
+            elif child.tag == HP + "p":
+                (after if any(own) else before).extend(para_lines(child, tables))
+            elif tables or child.tag != HP + "tbl":
+                walk(child)
+
+    walk(para)
+    text = "".join(own)
+    if not text and (before or after):
+        return before + after
+    return before + [text] + after
+
+
+def top_paragraphs(node):
+    """Paragraphs under node that are not nested inside another paragraph."""
+    for child in node:
+        if child.tag == HP + "p":
+            yield child
+        else:
+            yield from top_paragraphs(child)
+
+
+def block_text(node, tables=True):
+    """Text under node, one paragraph per line."""
+    lines = []
+    for para in top_paragraphs(node):
+        lines.extend(para_lines(para, tables))
+    return "\n".join(lines)
+
+
+def width_holder(tbl):
+    """Element carrying the table width: the hp:sz child (OWPML), else hp:tbl."""
+    size = tbl.find(HP + "sz")
+    return size if size is not None and size.get("width") else tbl
 
 
 def _section_num(name):
@@ -84,11 +135,8 @@ def spine_sections(zf):
 def document_text(path):
     with zipfile.ZipFile(path) as zf:
         parts, _ = spine_sections(zf)
-        out = []
-        for name in parts:
-            root = ET.fromstring(zf.read(name))
-            out.extend(run_text(t) for t in root.iter(HP + "t"))
-        return "".join(out)
+        return "\n".join(block_text(ET.fromstring(zf.read(name)))
+                         for name in parts)
 
 
 def table_specs(path):
@@ -103,20 +151,19 @@ def table_specs(path):
                     for tc in tr.findall(HP + "tc"):
                         addr = tc.find(HP + "cellAddr")
                         span = tc.find(HP + "cellSpan")
-                        text = "".join(run_text(t) for t in tc.iter(HP + "t"))
                         cells.append({
                             "row": int(addr.get("rowAddr")),
                             "col": int(addr.get("colAddr")),
                             "rowSpan": int(span.get("rowSpan")),
                             "colSpan": int(span.get("colSpan")),
-                            "text": text,
+                            "text": block_text(tc, tables=False),
                         })
                 cells.sort(key=lambda c: (c["row"], c["col"]))
                 tables.append({
                     "part": name,
                     "rowCnt": int(tbl.get("rowCnt")),
                     "colCnt": int(tbl.get("colCnt")),
-                    "width": int(tbl.get("width") or 0),
+                    "width": int(width_holder(tbl).get("width") or 0),
                     "cells": cells,
                 })
         return tables
@@ -166,12 +213,15 @@ def check_manifest(path):
 
 
 def main(argv):
-    if len(argv) < 3:
+    flags = [arg for arg in argv[1:] if arg.startswith("--")]
+    args = [arg for arg in argv[1:] if not arg.startswith("--")]
+    if len(args) < 2:
         print(__doc__)
         return 2
-    cmd, path = argv[1], argv[2]
+    cmd, path = args[0], args[1]
     if cmd == "text":
-        sys.stdout.write(document_text(path))
+        text = document_text(path)
+        sys.stdout.write(text + "\n" if text else "")
         return 0
     if cmd == "sections":
         with zipfile.ZipFile(path) as zf:
@@ -182,7 +232,7 @@ def main(argv):
         return 1 if problems else 0
     if cmd == "tables":
         specs = table_specs(path)
-        if "--brief" in argv[3:]:
+        if "--brief" in flags:
             for index, spec in enumerate(specs):
                 mm = spec["width"] * 25.4 / 7200
                 print(f"table {index}: {spec['part']} {spec['rowCnt']}x{spec['colCnt']} "
@@ -191,10 +241,10 @@ def main(argv):
             print(json.dumps(specs, ensure_ascii=False, indent=2))
         return 0
     if cmd == "compare":
-        if len(argv) < 4:
+        if len(args) < 3:
             print("compare needs BEFORE and AFTER")
             return 2
-        diffs = compare_tables(table_specs(path), table_specs(argv[3]))
+        diffs = compare_tables(table_specs(path), table_specs(args[2]))
         for d in diffs:
             print("DIFF:", d)
         print("tables identical" if not diffs else f"{len(diffs)} difference(s)")
@@ -210,4 +260,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv))
+    try:
+        raise SystemExit(main(sys.argv))
+    except (OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+        print("ERROR:", exc)
+        raise SystemExit(2)

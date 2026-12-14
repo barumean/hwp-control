@@ -4,6 +4,10 @@ Run from any working directory:
     python hwpx_edit.py replace FILE.hwpx --cell TABLE:ROW:COL OLD NEW [--out OUT.hwpx]
     python hwpx_edit.py width   FILE.hwpx --table TABLE (--mm MM | --hu HU) [--out OUT.hwpx]
 
+`replace` matches text across run boundaries (a word split by formatting) and
+replaces every occurrence in the cell's own paragraphs; it stops with exit 2 if
+an occurrence spans a tab, line break, field marker, or object.
+
 Never modifies the source. The edit is written to a temp file, reopened, and
 verified (requested change applied, everything else preserved, manifest OK)
 before it replaces the output path. On any failed check the previous output
@@ -73,40 +77,95 @@ def nontable_text(roots):
     return out
 
 
-def strip_lineseg(root, start_elems):
-    parent = {child: node for node in root.iter() for child in node}
-    paras = set()
-    for elem in start_elems:
-        node = elem
-        while node is not None and node.tag != HP + "p":
-            node = parent.get(node)
-        if node is not None:
-            paras.add(node)
-    for para in paras:
-        for seg in para.findall(HP + "linesegarray"):
-            para.remove(seg)
+def own_text(para):
+    return "".join(chk.run_text(t) for run in para.findall(HP + "run")
+                   for t in run.findall(HP + "t"))
+
+
+def text_segments(para):
+    """Group a paragraph's text slots into runs of contiguous text.
+
+    A slot is (element, "text" | "tail"). Text stays contiguous across run and
+    hp:t boundaries (a word split by formatting); any element in between — tab,
+    line break, field marker, object — ends the segment.
+    """
+    segments, current = [], []
+    for node in para:
+        if node.tag != HP + "run":
+            segments.append(current)
+            current = []
+            continue
+        for child in node:
+            if child.tag != HP + "t":
+                segments.append(current)
+                current = []
+                continue
+            current.append((child, "text"))
+            for inner in child:
+                segments.append(current)
+                current = [(inner, "tail")]
+    segments.append(current)
+    return [segment for segment in segments if segment]
+
+
+def replace_in_segment(slots, old, new):
+    texts = [getattr(elem, attr) or "" for elem, attr in slots]
+    joined = "".join(texts)
+    bounds, pos = [], 0
+    for text in texts:
+        bounds.append((pos, pos + len(text)))
+        pos += len(text)
+    pieces = [[] for _ in slots]
+
+    def keep(start, end):
+        for index, (low, high) in enumerate(bounds):
+            if max(low, start) < min(high, end):
+                pieces[index].append(joined[max(low, start):min(high, end)])
+
+    count = cursor = 0
+    while True:
+        hit = joined.find(old, cursor)
+        if hit < 0:
+            break
+        keep(cursor, hit)
+        owner = next(index for index, (low, high) in enumerate(bounds)
+                     if low <= hit < high)
+        pieces[owner].append(new)
+        cursor = hit + len(old)
+        count += 1
+    keep(cursor, len(joined))
+    for (elem, attr), before, parts in zip(slots, texts, pieces):
+        if "".join(parts) != before:
+            setattr(elem, attr, "".join(parts))
+    return count
 
 
 def replace_in_cell(tc, old, new):
+    """Replace every occurrence in the cell's own paragraphs (nested tables excluded)."""
     count = 0
-    changed = []
-    for t in tc.iter(HP + "t"):
-        if t.text and old in t.text:
-            count += t.text.count(old)
-            t.text = t.text.replace(old, new)
-            changed.append(t)
-        for child in t:
-            if child.tail and old in child.tail:
-                count += child.tail.count(old)
-                child.tail = child.tail.replace(old, new)
-                changed.append(t)
-    return count, changed
+    for para in chk.top_paragraphs(tc):
+        before = own_text(para)
+        if old not in before:
+            continue
+        count += sum(replace_in_segment(segment, old, new)
+                     for segment in text_segments(para))
+        if own_text(para) != before.replace(old, new):
+            raise EditError(f"an occurrence of {old!r} spans a tab, line break, field "
+                            "marker, or object; use the manual recipe in "
+                            "references/hwpx-xml-editing.md instead")
+        for seg in para.findall(HP + "linesegarray"):
+            para.remove(seg)
+    return count
 
 
 def scale_width(tbl, target):
-    current = int(tbl.get("width") or 0)
+    holder = chk.width_holder(tbl)
+    current = int(holder.get("width") or 0)
     if current <= 0:
-        raise EditError("target table has no positive width attribute")
+        raise EditError("target table has no positive width (hp:sz)")
+    if holder.get("widthRelTo", "ABSOLUTE") != "ABSOLUTE":
+        raise EditError("target table width is relative "
+                        f"(widthRelTo={holder.get('widthRelTo')}), not an absolute size")
     if abs(current - target) <= WIDTH_TOL:
         return None
     scale = target / current
@@ -132,7 +191,7 @@ def scale_width(tbl, target):
     else:
         for col, span, size in cells:
             size.set("width", str(round(int(size.get("width")) * scale)))
-    tbl.set("width", str(target))
+    holder.set("width", str(target))
     for para in tbl.iter(HP + "p"):
         for seg in para.findall(HP + "linesegarray"):
             para.remove(seg)
@@ -174,19 +233,18 @@ def run(args):
         tindex, row, col = (int(part) for part in args.cell.split(":"))
         name, root, tbl = find_table(roots, tindex)
         tc = find_cell(tbl, row, col)
-        cell_before = "".join(chk.run_text(t) for t in tc.iter(HP + "t"))
-        count, changed = replace_in_cell(tc, args.old, args.new)
+        if not args.old:
+            raise EditError("OLD text must not be empty")
+        count = replace_in_cell(tc, args.old, args.new)
         if count == 0:
-            raise EditError(f"{args.old!r} not found inside cell ({row},{col}) as a single "
-                            "text run; it may span line breaks or controls — use the "
-                            "manual recipe in references/hwpx-xml-editing.md instead")
-        expected_text = cell_before.replace(args.old, args.new)
-        strip_lineseg(root, changed)
+            raise EditError(f"{args.old!r} not found in table {tindex} cell ({row},{col}); "
+                            "check the cell text with hwpx_check.py tables "
+                            "(a nested table's text belongs to that table's own cells)")
         edited[name] = serialize(root)
         expected_specs = copy.deepcopy(before_specs)
         for cell in expected_specs[tindex]["cells"]:
             if (cell["row"], cell["col"]) == (row, col):
-                cell["text"] = expected_text
+                cell["text"] = chk.block_text(tc, tables=False)
         summary = (f"replace table {tindex} cell ({row},{col}): "
                    f"{args.old!r} -> {args.new!r} ({count} occurrence(s))")
     else:

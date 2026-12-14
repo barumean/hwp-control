@@ -33,7 +33,7 @@ For these tasks run the bundled command and stop; no reference reading is needed
 | Inspect tables briefly | `python -B <skill>/scripts/hwpx_check.py tables FILE.hwpx --brief` |
 | Verify any saved result | `python -B <skill>/scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx` |
 
-`--cell TABLE:ROW:COL` uses zero-based document-order indices (numeric section order). `replace` changes only the target cell and errors out if the text spans line breaks/controls; `width` skips when already within 30 HU. Use `--out` to choose the result path (default `<original>_edited.hwpx`). For HWP binary edits, COM formatting, pictures, or fields, use the references below.
+`--cell TABLE:ROW:COL` uses zero-based document-order indices (numeric section order); a nested table has its own index, and its text belongs to its own cells, not the enclosing cell. `text` prints one paragraph per line. `replace` changes every occurrence in the target cell only, matching across run (formatting) boundaries, and errors out (exit 2) if an occurrence spans a tab, line break, field marker, or object; `width` reads and writes the table's `hp:sz` and skips when already within 30 HU. Use `--out` to choose the result path (default `<original>_edited.hwpx`). For HWP binary edits, COM formatting, pictures, or fields, use the references below.
 
 ## Version compatibility
 
