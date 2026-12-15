@@ -17,11 +17,14 @@
 
 실측 검증 환경: Hancom Office NEO 9.6.1 / pyhwpx 1.7.2. 다른 버전에서는 `hasattr`로 API 존재를 먼저 확인하고 저장 결과 검증으로 판정하세요. 버전별 호환성은 [SKILL.md](SKILL.md)의 Version compatibility 참고.
 
-`scripts/hwp_com.py`는 위 레시피와 pyhwpx 1.7.2 소스를 바탕으로 작성했고, 아직 실제 한글에서 실행해 검증하지 않았습니다. 처음 쓰는 컴퓨터에서는 아래 명령으로 한글 실행·보안 모듈 등록·종료가 되는지 먼저 확인하세요.
+`scripts/hwp_com.py`는 한글 실행·보안 모듈 등록·종료(`probe --launch`)까지 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 확인했습니다. `info`·`convert`·`replace`·`fill`은 아직 실제 한글에서 확인하지 않았습니다. 처음 쓰는 컴퓨터에서는 아래 두 명령으로 먼저 확인하세요.
 
 ```
-python scripts/hwp_com.py probe --launch
+python scripts/hwp_com.py probe --launch    # 한글 실행·보안 모듈 등록·종료
+python scripts/hwp_com.py selftest          # 샘플 문서를 만들어 모든 명령을 실행, 단계별 PASS/FAIL 출력
 ```
+
+`selftest`는 임시 폴더에 샘플 문서(문단, 2×2 표, 누름틀)를 만들고 변환·치환·누름틀 채우기와 한글 없는 HWPX 편집 결과를 한글이 다시 여는지까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
 
 ## 설치
 
@@ -212,6 +215,7 @@ python scripts/hwpx_edit.py width   FILE.hwpx --table 0 --mm 150 --out 결과.hw
 
 # 아래는 Windows + 한글 + pyhwpx 필요
 python scripts/hwp_com.py probe                      # COM 사용 가능 여부 (--launch: 한글을 한 번 실행해 확인)
+python scripts/hwp_com.py selftest                   # 샘플 문서로 모든 명령을 점검 (--keep: 결과 파일 보존)
 python scripts/hwp_com.py info    FILE.hwp           # 쪽수, 표 목록, 누름틀 이름·값
 python scripts/hwp_com.py convert FILE.hwp --out FILE.hwpx     # HWP ↔ HWPX, PDF 변환 + 자동 검증
 python scripts/hwp_com.py replace FILE.hwp OLD NEW             # 문서 전체 치환 + 자동 검증

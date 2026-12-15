@@ -6,12 +6,15 @@ Needs Windows + Hancom Hangul + `pip install pyhwpx`. Run from any directory:
     python hwp_com.py convert FILE --out OUT.(hwp|hwpx|pdf)
     python hwp_com.py replace FILE OLD NEW [--out OUT]
     python hwp_com.py fill    FILE NAME=VALUE [NAME=VALUE ...] [--out OUT]
+    python hwp_com.py selftest [--keep]
 
 `probe` reports whether the COM route is usable (works on any OS; `--launch`
 also starts Hangul once). `info` prints pages, tables, and field values.
 `convert` changes format (HWP <-> HWPX, or to PDF). `replace` replaces text in
 the whole document. `fill` sets field values (click-here fields and cell
 fields); `NAME` fills every field with that name, `NAME{{n}}` only the n-th.
+`selftest` builds a sample document in a temp folder and runs every command
+(plus the Hangul-free HWPX edits) against it, printing PASS/FAIL per step.
 
 Never modifies the source. Hangul runs hidden in its own instance, writes a
 candidate file, and the candidate is reopened and checked (requested change
@@ -535,6 +538,86 @@ def cmd_fill(args):
                    page_note(before["pages"], after["pages"]))
 
 
+def build_sample(hwp, path):
+    """Create a small document (paragraph, 2x2 table, click-here field) and save it."""
+    steps = (
+        ("paragraph", lambda: (hwp.insert_text("hwp-control selftest Draft 가나다"),
+                               hwp.HAction.Run("BreakPara"))),
+        ("table", lambda: (hwp.create_table(2, 2), hwp.insert_text("Draft"),
+                           hwp.HAction.Run("MoveDocEnd"), hwp.HAction.Run("BreakPara"))),
+        ("field", lambda: hwp.create_field("name", "이름", "hwp-control selftest")),
+    )
+    for label, action in steps:
+        try:
+            action()
+        except Exception as exc:
+            print(f"sample: could not add {label}: {type(exc).__name__}: {exc}")
+    export(hwp, path, "HWP")
+
+
+def cmd_selftest(args):
+    import hwpx_edit
+
+    work = Path(tempfile.mkdtemp(prefix="hwp-control-selftest-"))
+    flags = ["--timeout", str(args.timeout)] + (["--visible"] if args.visible else [])
+    results = []
+
+    def step(label, run, argv, check=None):
+        print(f"--- {label}: {' '.join(argv)}", flush=True)
+        code = run(argv)
+        ok = code == 0
+        if ok and check:
+            try:
+                ok = bool(check())
+            except Exception as exc:
+                print(f"check failed: {type(exc).__name__}: {exc}")
+                ok = False
+        results.append((label, ok))
+        print(f"{'PASS' if ok else 'FAIL'} {label} (exit {code})", flush=True)
+        return ok
+
+    com = lambda argv: main(argv + flags)
+    sample, as_hwpx = work / "sample.hwp", work / "sample.hwpx"
+    print(f"--- build sample: {sample}", flush=True)
+    with hwp_session(args.visible, args.timeout) as hwp:
+        print(f"Hangul version: {hwp.hwp.Version}")
+        build_sample(hwp, sample)
+    step("info", com, ["info", str(sample)])
+    have_hwpx = step("convert hwp->hwpx", com, ["convert", str(sample), "--out", str(as_hwpx)])
+    step("convert hwp->pdf", com, ["convert", str(sample), "--out", str(work / "sample.pdf")])
+    step("replace (hwp)", com, ["replace", str(sample), "Draft", "Final"])
+    step("fill (hwp)", com, ["fill", str(sample), "name=홍길동", "--out", str(work / "filled.hwp")])
+    if have_hwpx:
+        text = chk.document_text(str(as_hwpx))
+        tables = chk.table_specs(str(as_hwpx))
+        print(f"sample.hwpx: {text.count('Draft')} x 'Draft', {len(tables)} table(s), "
+              f"table 0 width {tables[0]['width'] if tables else 'n/a'} HU")
+        step("replace (hwpx)", com, ["replace", str(as_hwpx), "Draft", "Final",
+                                     "--out", str(work / "replaced.hwpx")],
+             lambda: "Draft" not in chk.document_text(str(work / "replaced.hwpx")))
+        narrow, cell = work / "narrow.hwpx", work / "cell.hwpx"
+        if step("hwpx_edit width (no Hangul)", hwpx_edit.main,
+                ["width", str(as_hwpx), "--table", "0", "--mm", "100", "--out", str(narrow)]):
+            step("Hangul reopens the width edit", com,
+                 ["convert", str(narrow), "--out", str(work / "narrow.hwp")])
+        if step("hwpx_edit replace --cell (no Hangul)", hwpx_edit.main,
+                ["replace", str(as_hwpx), "--cell", "0:0:0", "Draft", "Final",
+                 "--out", str(cell)]):
+            step("Hangul reopens the cell edit", com,
+                 ["convert", str(cell), "--out", str(work / "cell.hwp")])
+    passed = sum(ok for _, ok in results)
+    failed = [label for label, ok in results if not ok]
+    if failed or args.keep:
+        print(f"files kept in {work}")
+    else:
+        for item in work.iterdir():
+            retry_file(item.unlink)
+        retry_file(work.rmdir)
+    print(f"SELFTEST: {passed}/{len(results)} passed"
+          + (f"; failed: {', '.join(failed)}" if failed else ""))
+    return 1 if failed else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -566,6 +649,10 @@ def main(argv=None):
     cmd.add_argument("pairs", nargs="+", metavar="NAME=VALUE")
     cmd.add_argument("--out")
     cmd.set_defaults(func=cmd_fill)
+    cmd = sub.add_parser("selftest", parents=[common],
+                         help="build a sample document and run every command on it")
+    cmd.add_argument("--keep", action="store_true", help="keep the test files")
+    cmd.set_defaults(func=cmd_selftest)
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")

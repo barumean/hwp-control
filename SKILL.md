@@ -44,7 +44,7 @@ Start with `python -B <skill>/scripts/hwp_com.py probe` when you do not yet know
 
 COM rows (`hwp_com.py`) launch a hidden, isolated Hangul, save a candidate, reopen it from disk, and compare a fresh HWPX export against the source before replacing the output; they also print a `NOTE` when the page count changed. `replace` is a case-sensitive literal replace over the whole document. `fill NAME=VALUE` sets every field named `NAME`; `NAME{{n}}=VALUE` sets only the n-th (names as printed by `info`). Exit 3 means Hangul stopped responding (a dialog is waiting): rerun with `--visible`. To edit one table cell or a table width in an `.hwp`, convert to HWPX, run `hwpx_edit.py`, and convert back.
 
-`hwp_com.py` is composed from the recipes in the references and pyhwpx 1.7.2 but has not yet been run against a live Hangul. If a command stops with a COM error, report the failing call and fall back to the matching recipe. For other COM work (formatting, borders, pictures, label-based cell filling), write a script on top of `hwp_session` using the references below instead of rebuilding launch, security-module registration, and quit.
+`hwp_com.py` is composed from the recipes in the references and pyhwpx 1.7.2. Launch, security-module registration, and quit (`probe --launch`) are live-verified on Hangul 9.6.1; `info`, `convert`, `replace`, and `fill` are not yet. On a new machine run `python -B <skill>/scripts/hwp_com.py selftest` once: it builds a sample document in a temp folder and prints PASS/FAIL per command. If a command stops with a COM error, report the failing call and fall back to the matching recipe. For other COM work (formatting, borders, pictures, label-based cell filling), write a script on top of `hwp_session` using the references below instead of rebuilding launch, security-module registration, and quit.
 
 ## Version compatibility
 
@@ -125,7 +125,7 @@ COM requires Windows + Hangul. Elsewhere use [without-hangul.md](references/with
    - `python -B <skill>/scripts/hwpx_check.py sections SAMPLE.hwpx` — numeric section order (`section2` before `section10`).
    - `python -B <skill>/scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx` — exits 1 on geometry or per-cell text changes.
    - `python -B <skill>/scripts/hwp_text.py SAMPLE.hwp --out out.txt` — needs `pip install olefile`; confirm the UTF-8 round-trip report.
-3. COM smoke test (Windows + Hangul): `pip install pyhwpx pywin32`, register the security DLL ([content-editing.md](references/content-editing.md)), then run an open → save-as → reopen round-trip on a sample document and apply the success criteria above. On non-NEO versions, run the `hasattr` probes first.
+3. COM smoke test (Windows + Hangul): `pip install pyhwpx pywin32`, then `python -B <skill>/scripts/hwp_com.py probe --launch` (launch, security module, quit) and `python -B <skill>/scripts/hwp_com.py selftest` (builds a sample document and runs info, convert, replace, fill, and the Hangul-free HWPX edits reopened by Hangul; PASS/FAIL per step). On non-NEO versions, run the `hasattr` probes first.
 4. If a run hangs, rerun with `visible=True` to see the blocking dialog; password-protected or 배포용 documents need the user.
 
 ## Known COM API bugs
