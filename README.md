@@ -26,18 +26,6 @@ python scripts/hwp_com.py selftest          # 샘플 문서를 만들어 모든 
 
 `selftest`는 임시 폴더에 샘플 문서(문단, 2×2 표, 누름틀)를 만들고 변환·치환·누름틀 채우기와 한글 없는 HWPX 편집 결과를 한글이 다시 여는지까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
 
-## 설치
-
-```powershell
-# Codex CLI
-git clone https://github.com/<your-account>/hwp-control "$env:USERPROFILE\.codex\skills\hwp-control"
-
-# Claude Code
-git clone https://github.com/<your-account>/hwp-control "$env:USERPROFILE\.claude\skills\hwp-control"
-```
-
-git 없이 폴더를 복사해도 됩니다. Mac/Linux에서는 한글 없는 경로(번들 스크립트, HWPX XML 편집)만 사용할 수 있습니다.
-
 ## 사용법
 
 ### 1. 준비
