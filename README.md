@@ -17,7 +17,7 @@
 
 실측 검증 환경: Hancom Office NEO 9.6.1 / pyhwpx 1.7.2. 다른 버전에서는 `hasattr`로 API 존재를 먼저 확인하고 저장 결과 검증으로 판정하세요. 버전별 호환성은 [SKILL.md](SKILL.md)의 Version compatibility 참고.
 
-`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest`로 확인했습니다. 한글 실행·보안 모듈 등록·종료, `info`, `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP), `fill`, 그리고 `hwpx_edit.py`로 고친 파일을 한글이 다시 여는 것까지 통과했습니다. `replace`는 치환 자체는 정상이었고, 빈 누름틀의 안내문 때문에 검증이 실패하던 것을 고쳤지만 고친 뒤 실제 한글에서 다시 돌려보지는 않았습니다. 처음 쓰는 컴퓨터에서는 아래 두 명령으로 먼저 확인하세요.
+`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 10단계를 모두 통과했습니다. 한글 실행·보안 모듈 등록·종료, `info`, `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP), `replace`(HWP·HWPX), `fill`, 그리고 `hwpx_edit.py`로 고친 파일을 한글이 다시 여는 것까지입니다. 샘플은 작게 만든 문서라서 실제 양식에서는 다루지 못한 경우가 나올 수 있습니다. 처음 쓰는 컴퓨터나 다른 한글 버전에서는 아래 두 명령으로 먼저 확인하세요.
 
 ```
 python scripts/hwp_com.py probe --launch    # 한글 실행·보안 모듈 등록·종료
