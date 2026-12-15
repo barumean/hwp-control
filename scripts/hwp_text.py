@@ -7,7 +7,10 @@ Sections are returned in numeric order (Section2 before Section10). Tabs stay
 tab characters and each paragraph ends with a newline. Consecutive literal code
 units are decoded together as UTF-16LE so supplementary characters (e.g. 𠮷
 U+20BB7) survive a UTF-8 save. With --out, writes UTF-8 and re-reads it
-to confirm the round-trip. Adapted from jkf87/hwp-mcp (MIT), src/tools/hwp_reader.py.
+to confirm the round-trip.
+
+Adapted from jkf87/hwp-mcp (https://github.com/jkf87/hwp-mcp, MIT),
+src/tools/hwp_reader.py. See NOTICE.md.
 """
 import argparse
 import struct

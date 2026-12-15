@@ -18,8 +18,8 @@ Bundled helpers (stdlib only, run from any directory):
 
 - `scripts/hwpx_check.py` — HWPX mixed-content text, numeric section order, per-cell geometry/text, before/after `compare`, manifest/spine validation.
 - `scripts/hwp_text.py` — HWP 5.0 binary text extraction without Hangul (needs `olefile`).
-- `scripts/hwpx_edit.py` — one-shot HWPX cell replacement and table-width scaling with built-in verification (no Hangul).
-- `scripts/hwp_com.py` — COM route (Windows + Hangul + `pyhwpx`): environment probe, format conversion, whole-document replace, field filling, each with built-in verification; also the importable session helpers (`hwp_session`, `open_document`, `export`).
+- `scripts/hwpx_edit.py` — one-shot HWPX cell replacement, empty-cell form filling (by label or cell address), and table-width scaling with built-in verification (no Hangul).
+- `scripts/hwp_com.py` — COM route (Windows + Hangul + `pyhwpx`): environment probe, format conversion, whole-document replace, form filling (fields, or empty cells by label or address), each with built-in verification; also the importable session helpers (`hwp_session`, `open_document`, `export`).
 
 ## Fast path — one command for simple tasks
 
@@ -32,19 +32,23 @@ Start with `python -B <skill>/scripts/hwp_com.py probe` when you do not yet know
 | Extract HWPX text | `python -B <skill>/scripts/hwpx_check.py text FILE.hwpx` |
 | Extract HWP text (needs `olefile`) | `python -B <skill>/scripts/hwp_text.py FILE.hwp --out out.txt` |
 | Replace text in one HWPX table cell | `python -B <skill>/scripts/hwpx_edit.py replace FILE.hwpx --cell 0:0:0 Draft Final` |
+| Fill empty HWPX table cells (form without 누름틀) | `python -B <skill>/scripts/hwpx_edit.py fill FILE.hwpx 성명=홍길동 소속=총무팀` |
 | Set HWPX table width | `python -B <skill>/scripts/hwpx_edit.py width FILE.hwpx --table 0 --mm 150` |
 | Inspect tables briefly | `python -B <skill>/scripts/hwpx_check.py tables FILE.hwpx --brief` |
+| List every table cell (find labels and empty cells) | `python -B <skill>/scripts/hwpx_check.py tables FILE.hwpx --cells` |
 | Verify any saved result | `python -B <skill>/scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx` |
-| COM: pages, tables, field names/values of HWP or HWPX | `python -B <skill>/scripts/hwp_com.py info FILE.hwp` |
+| COM: pages, tables, field names/values of HWP or HWPX (`--cells`: every cell's text) | `python -B <skill>/scripts/hwp_com.py info FILE.hwp --cells` |
 | COM: convert HWP ↔ HWPX, or to PDF | `python -B <skill>/scripts/hwp_com.py convert FILE.hwp --out FILE.hwpx` |
 | COM: replace text in the whole document | `python -B <skill>/scripts/hwp_com.py replace FILE.hwp OLD NEW` |
-| COM: fill fields (누름틀, cell fields) | `python -B <skill>/scripts/hwp_com.py fill FILE.hwp 성명=홍길동 소속=총무팀` |
+| COM: fill a form — fields (누름틀, cell fields), or empty cells next to a label | `python -B <skill>/scripts/hwp_com.py fill FILE.hwp 성명=홍길동 소속=총무팀` |
 
 `--cell TABLE:ROW:COL` uses zero-based document-order indices (numeric section order); a nested table has its own index, and its text belongs to its own cells, not the enclosing cell. `text` prints one paragraph per line and leaves out the guide text of unfilled click-here fields. `replace` changes every occurrence in the target cell only, matching across run (formatting) boundaries, and errors out (exit 2) if an occurrence spans a tab, line break, field marker, or object; `width` reads and writes the table's `hp:sz` and skips when already within 30 HU. Use `--out` to choose the result path (default `<original>_edited.hwpx`).
 
-COM rows (`hwp_com.py`) launch a hidden, isolated Hangul, save a candidate, reopen it from disk, and compare a fresh HWPX export against the source before replacing the output; they also print a `NOTE` when the page count changed. `replace` is a case-sensitive literal replace over the whole document. `fill NAME=VALUE` sets every field named `NAME`; `NAME{{n}}=VALUE` sets only the n-th (names as printed by `info`). Exit 3 means Hangul stopped responding (a dialog is waiting): rerun with `--visible`. To edit one table cell or a table width in an `.hwp`, convert to HWPX, run `hwpx_edit.py`, and convert back.
+`fill` writes into empty table cells. `LABEL=VALUE` finds the cell whose whole text is `LABEL` (whitespace ignored, so `성명` matches `성  명`) and fills the cell to its right; `--below LABEL=VALUE` fills the cell underneath; `--cell TABLE:ROW:COL=VALUE` addresses a cell directly. Merged cells are handled through `cellAddr`/`cellSpan`. When several cells carry the same label the command stops and lists them: pick one with `LABEL{{n}}` (n from 0) or use `--cell`. A target that already holds text, an object, or a field stops the command (exit 2) instead of being overwritten; change existing text with `replace --cell`. The value takes the empty cell's own character shape, and a line break in the value becomes a line break in the cell. List the cells first (`tables --cells`, or `info --cells` through COM) and copy label text from there.
 
-`hwp_com.py` is composed from the recipes in the references and pyhwpx 1.7.2. Live-verified on Hangul 9.6.1 (pyhwpx 1.7.2, Windows 11) through `selftest`, 10/10 steps: launch/security module/quit, `info`, `convert` (HWP→HWPX, HWP→PDF, HWPX→HWP), `replace` (HWP and HWPX), `fill`, and Hangul reopening files edited by `hwpx_edit.py`. The sample is a small generated document, so real forms can still surface cases it does not cover. On a new machine or another Hangul version run `python -B <skill>/scripts/hwp_com.py selftest` once: it builds a sample document in a temp folder and prints PASS/FAIL per command. If a command stops with a COM error, report the failing call and fall back to the matching recipe. For other COM work (formatting, borders, pictures, label-based cell filling), write a script on top of `hwp_session` using the references below instead of rebuilding launch, security-module registration, and quit.
+COM rows (`hwp_com.py`) launch a hidden, isolated Hangul, save a candidate, reopen it from disk, and compare a fresh HWPX export against the source before replacing the output; they also print a `NOTE` when the page count changed. `replace` is a case-sensitive literal replace over the whole document. `fill NAME=VALUE` sets every field named `NAME`; `NAME{{n}}=VALUE` sets only the n-th (names as printed by `info`). When no field has that name, `NAME` is taken as a cell label exactly as in `hwpx_edit.py fill` (same `--below` and `--cell` options), so one command fills forms with fields, without fields, or both, in `.hwp` or `.hwpx`. Cells are written into an HWPX copy that Hangul exports, and Hangul then reopens that copy and saves it in the output format (the command prints a `NOTE`); for an `.hwp` this is a Hangul HWP→HWPX→HWP round trip. Exit 3 means Hangul stopped responding (a dialog is waiting): rerun with `--visible`. To edit one table cell or a table width in an `.hwp`, convert to HWPX, run `hwpx_edit.py`, and convert back.
+
+`hwp_com.py` is composed from the recipes in the references and pyhwpx 1.7.2. Live-verified on Hangul 9.6.1 (pyhwpx 1.7.2, Windows 11) through `selftest`, 10/10 steps: launch/security module/quit, `info`, `convert` (HWP→HWPX, HWP→PDF, HWPX→HWP), `replace` (HWP and HWPX), field `fill`, and Hangul reopening files edited by `hwpx_edit.py` (`replace --cell`, `width`). `selftest` has since grown to 14 steps; the four cell-filling steps (`hwp_com.py fill` with label/address targets, alone and together with a field, and Hangul reopening an `hwpx_edit.py fill` result) have run only against a stand-in for Hangul, not yet on a live one. The sample is a small generated document, so real forms can still surface cases it does not cover. On a new machine or another Hangul version run `python -B <skill>/scripts/hwp_com.py selftest` once: it builds a sample document in a temp folder and prints PASS/FAIL per command. If a command stops with a COM error, report the failing call and fall back to the matching recipe. For other COM work (formatting, borders, pictures), write a script on top of `hwp_session` using the references below instead of rebuilding launch, security-module registration, and quit.
 
 ## Version compatibility
 
@@ -83,7 +87,7 @@ Define success per task and verify it on the saved result before publishing:
 | Task | Verify |
 |---|---|
 | Change formatting | Reopen the saved result. Measure the requested change (e.g. target table width within ±30 HU). Confirm merge geometry (`cellSpan`) and the text within each cell are preserved, tabs and line breaks included — `scripts/hwpx_check.py compare SOURCE.hwpx RESULT.hwpx`. Body and master-page text preserved (mixed-content check). |
-| Replace text / fill a field | The target cell, field, or passage contains the expected value; matching text outside the target location is preserved. |
+| Replace text / fill a field or cell | The target cell, field, or passage contains the expected value; matching text outside the target location is preserved. A cell that already holds content is not overwritten by a fill. |
 | Extract text | Sections read in document order (numeric suffix). Hangul, Hanja, and supplementary Unicode characters survive a UTF-8 save. |
 
 - COM↔XML cross-check is conditional: when a workflow edits a table through both COM and XML, compare the target table count and per-table cell structure across both representations; abort on mismatch.
@@ -108,7 +112,7 @@ Define success per task and verify it on the saved result before publishing:
 
 ## Content editing (COM)
 
-Creation/editing actions — `InsertText`, `BreakPara`, `CharShape`, `TableCreate`, `InsertPicture`, `RepeatFind`/`AllReplace`, 누름틀 fields (`CreateField`/`GetFieldList`/`PutFieldText`/`GetFieldText`), label-based cell filling — are in [content-editing.md](references/content-editing.md).
+Creation/editing actions — `InsertText`, `BreakPara`, `CharShape`, `TableCreate`, `InsertPicture`, `RepeatFind`/`AllReplace`, 누름틀 fields (`CreateField`/`GetFieldList`/`PutFieldText`/`GetFieldText`), caret-based cell filling — are in [content-editing.md](references/content-editing.md). For filling form cells prefer the `fill` commands above.
 
 ## Direct HWPX XML editing
 
@@ -125,7 +129,7 @@ COM requires Windows + Hangul. Elsewhere use [without-hangul.md](references/with
    - `python -B <skill>/scripts/hwpx_check.py sections SAMPLE.hwpx` — numeric section order (`section2` before `section10`).
    - `python -B <skill>/scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx` — exits 1 on geometry or per-cell text changes.
    - `python -B <skill>/scripts/hwp_text.py SAMPLE.hwp --out out.txt` — needs `pip install olefile`; confirm the UTF-8 round-trip report.
-3. COM smoke test (Windows + Hangul): `pip install pyhwpx pywin32`, then `python -B <skill>/scripts/hwp_com.py probe --launch` (launch, security module, quit) and `python -B <skill>/scripts/hwp_com.py selftest` (builds a sample document and runs info, convert, replace, fill, and the Hangul-free HWPX edits reopened by Hangul; PASS/FAIL per step). On non-NEO versions, run the `hasattr` probes first.
+3. COM smoke test (Windows + Hangul): `pip install pyhwpx pywin32`, then `python -B <skill>/scripts/hwp_com.py probe --launch` (launch, security module, quit) and `python -B <skill>/scripts/hwp_com.py selftest` (builds a sample document and runs info, convert, replace, field and cell fill, and the Hangul-free HWPX edits reopened by Hangul; PASS/FAIL per step). On non-NEO versions, run the `hasattr` probes first.
 4. If a run hangs, rerun with `visible=True` to see the blocking dialog; password-protected or 배포용 documents need the user.
 
 ## Known COM API bugs

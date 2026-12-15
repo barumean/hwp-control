@@ -3,12 +3,14 @@
 Run from any working directory:
     python hwpx_check.py text     FILE.hwpx
     python hwpx_check.py sections FILE.hwpx
-    python hwpx_check.py tables   FILE.hwpx [--brief]
+    python hwpx_check.py tables   FILE.hwpx [--brief | --cells]
     python hwpx_check.py compare  BEFORE.hwpx AFTER.hwpx
     python hwpx_check.py manifest FILE.hwpx
 
 `text` prints one paragraph per line (table cells and other nested paragraphs
-included, in document order). The guide text of an unfilled click-here field
+included, in document order). `tables` prints JSON; `--brief` prints one line
+per table, `--cells` one line per cell (`table T (ROW,COL) 'text'`) for finding
+labels and empty cells. The guide text of an unfilled click-here field
 (누름틀 안내문) is not document text and is left out of `text`, `tables`, and
 `compare`. `compare` exits 1 and prints differences when
 table geometry or per-cell text changed (including text moving between cells
@@ -150,10 +152,11 @@ def spine_sections(zf):
     return ordered, problems
 
 
-def document_text(path):
+def document_text(path, tables=True):
+    """Whole text, one paragraph per line; tables=False leaves table cells out."""
     with zipfile.ZipFile(path) as zf:
         parts, _ = spine_sections(zf)
-        return "\n".join(block_text(ET.fromstring(zf.read(name)))
+        return "\n".join(block_text(ET.fromstring(zf.read(name)), tables)
                          for name in parts)
 
 
@@ -185,6 +188,19 @@ def table_specs(path):
                     "cells": cells,
                 })
         return tables
+
+
+def cell_lines(specs):
+    """One line per cell: `table T (ROW,COL) 'text'`, merged spans noted."""
+    lines = []
+    for index, spec in enumerate(specs):
+        for cell in spec["cells"]:
+            span = ""
+            if (cell["rowSpan"], cell["colSpan"]) != (1, 1):
+                span = f" [spans {cell['rowSpan']}x{cell['colSpan']}]"
+            lines.append(f"table {index} ({cell['row']},{cell['col']}) "
+                         f"{cell['text']!r}{span}")
+    return lines
 
 
 def compare_tables(before, after, text=True):
@@ -257,6 +273,8 @@ def main(argv):
                 mm = spec["width"] * 25.4 / 7200
                 print(f"table {index}: {spec['part']} {spec['rowCnt']}x{spec['colCnt']} "
                       f"width={spec['width']}HU ({mm:.1f}mm) cells={len(spec['cells'])}")
+        elif "--cells" in flags:
+            print("\n".join(cell_lines(specs)) or "tables: none")
         else:
             print(json.dumps(specs, ensure_ascii=False, indent=2))
         return 0
