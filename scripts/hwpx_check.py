@@ -8,7 +8,9 @@ Run from any working directory:
     python hwpx_check.py manifest FILE.hwpx
 
 `text` prints one paragraph per line (table cells and other nested paragraphs
-included, in document order). `compare` exits 1 and prints differences when
+included, in document order). The guide text of an unfilled click-here field
+(누름틀 안내문) is not document text and is left out of `text`, `tables`, and
+`compare`. `compare` exits 1 and prints differences when
 table geometry or per-cell text changed (including text moving between cells
 or paragraphs). `manifest` exits 1 on any structural problem. Import the
 functions to build custom verification gates.
@@ -45,15 +47,31 @@ def para_lines(para, tables=True):
     cells, text boxes, notes) come before or after that line, depending on
     which side of the first own text they sit in the XML. With tables=False,
     nested tables are left out (their cells are reported as their own table).
+
+    Text between the fieldBegin/fieldEnd of an unfilled click-here field
+    (type CLICK_HERE, dirty off) is the field's guide text, which Hangul may
+    or may not write into the file; it is skipped so both forms read the same.
     """
     own, before, after = [], [], []
+    ends = {end.get("beginIDRef") for end in para.iter(HP + "fieldEnd")}
+    guide = None
 
     def walk(node):
+        nonlocal guide
         for child in node:
             if child.tag == HP + "t":
-                own.append(run_text(child))
+                if guide is None:
+                    own.append(run_text(child))
             elif child.tag == HP + "p":
                 (after if any(own) else before).extend(para_lines(child, tables))
+            elif child.tag == HP + "fieldBegin":
+                if (guide is None and child.get("type") == "CLICK_HERE"
+                        and child.get("dirty", "0") in ("0", "false")
+                        and child.get("id") in ends):
+                    guide = child.get("id")
+            elif child.tag == HP + "fieldEnd":
+                if child.get("beginIDRef") == guide:
+                    guide = None
             elif tables or child.tag != HP + "tbl":
                 walk(child)
 
@@ -169,7 +187,9 @@ def table_specs(path):
         return tables
 
 
-def compare_tables(before, after):
+def compare_tables(before, after, text=True):
+    """Differences in table count, dimensions, addresses, merges, and (unless
+    text=False) per-cell text."""
     diffs = []
     if len(before) != len(after):
         diffs.append(f"table count {len(before)} -> {len(after)}")
@@ -187,7 +207,7 @@ def compare_tables(before, after):
                 diffs.append(f"table {i} cell {key}: merge geometry "
                              f"{bc['rowSpan']}x{bc['colSpan']} -> "
                              f"{ac['rowSpan']}x{ac['colSpan']}")
-            if bc["text"] != ac["text"]:
+            if text and bc["text"] != ac["text"]:
                 diffs.append(f"table {i} cell {key}: text "
                              f"{bc['text']!r} -> {ac['text']!r}")
     return diffs
