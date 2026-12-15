@@ -2,17 +2,26 @@
 
 Needs Windows + Hancom Hangul + `pip install pyhwpx`. Run from any directory:
     python hwp_com.py probe   [--launch]
-    python hwp_com.py info    FILE
+    python hwp_com.py info    FILE [--cells]
     python hwp_com.py convert FILE --out OUT.(hwp|hwpx|pdf)
     python hwp_com.py replace FILE OLD NEW [--out OUT]
-    python hwp_com.py fill    FILE NAME=VALUE [NAME=VALUE ...] [--out OUT]
+    python hwp_com.py fill    FILE NAME=VALUE [...] [--below LABEL=VALUE]
+                              [--cell TABLE:ROW:COL=VALUE] [--out OUT]
     python hwp_com.py selftest [--keep]
 
 `probe` reports whether the COM route is usable (works on any OS; `--launch`
-also starts Hangul once). `info` prints pages, tables, and field values.
-`convert` changes format (HWP <-> HWPX, or to PDF). `replace` replaces text in
-the whole document. `fill` sets field values (click-here fields and cell
-fields); `NAME` fills every field with that name, `NAME{{n}}` only the n-th.
+also starts Hangul once). `info` prints pages, tables, and field values;
+`--cells` adds every table cell's text. `convert` changes format (HWP <-> HWPX,
+or to PDF). `replace` replaces text in the whole document.
+
+`fill` fills a form. `NAME=VALUE` sets the field called NAME (click-here field
+or cell field; every field with that name, `NAME{{n}}` only the n-th). When no
+field has that name, NAME is taken as a label: the cell whose whole text is
+NAME (spaces ignored), and VALUE goes into the empty cell to its right.
+`--below` fills the cell under a label, `--cell` a cell by address. Cells are
+written into an HWPX copy exported by Hangul (see hwpx_edit.py fill), which
+Hangul then reopens and saves in the output format.
+
 `selftest` builds a sample document in a temp folder and runs every command
 (plus the Hangul-free HWPX edits) against it, printing PASS/FAIL per step.
 
@@ -33,6 +42,7 @@ import argparse
 import contextlib
 import copy
 import importlib.util
+import io
 import os
 import platform
 import struct
@@ -284,6 +294,7 @@ def snapshot(hwp, path, temp_hwpx, fields=False):
     export(hwp, temp_hwpx, "HWPX")
     state["tables"] = chk.table_specs(str(temp_hwpx))
     state["text"] = chk.document_text(str(temp_hwpx))
+    state["body"] = chk.document_text(str(temp_hwpx), tables=False)
     return state
 
 
@@ -362,6 +373,15 @@ def first_difference(expected, actual):
     return f"line count {len(exp_lines)} -> {len(act_lines)}"
 
 
+def cell_problems(expected_tables, body, state):
+    """Every cell's text and the text outside tables, against what is expected."""
+    problems = chk.compare_tables(expected_tables, state["tables"])
+    if body != state["body"]:
+        problems.append("text outside tables changed: "
+                        + first_difference(body, state["body"]))
+    return problems
+
+
 def page_note(before, after):
     if before is not None and after is not None and before != after:
         return [f"page count changed {before} -> {after}; check the layout in Hangul"]
@@ -428,6 +448,9 @@ def cmd_info(args):
               f"cells={len(spec['cells'])}")
     if not state["tables"]:
         print("tables: none")
+    if args.cells:
+        for line in chk.cell_lines(state["tables"]):
+            print(line)
     for name, value in state["fields"].items():
         print(f"field {name} = {value!r}")
     if not state["fields"]:
@@ -509,45 +532,103 @@ def cmd_replace(args):
 
 
 def cmd_fill(args):
+    import hwpx_edit
+
     src, out, candidate = resolve_paths(args, "_edited")
     if out.suffix.lower() == ".pdf":
         raise ComError("fill writes .hwp or .hwpx; convert the result to PDF afterwards")
+    if not (args.pairs or args.below or args.cell):
+        raise ComError("nothing to fill; give NAME=VALUE, --below LABEL=VALUE, "
+                       "or --cell TABLE:ROW:COL=VALUE")
     pairs = []
     for item in args.pairs:
         name, sep, value = item.partition("=")
         if not sep or not name:
             raise ComError(f"expected NAME=VALUE, got {item!r}")
-        pairs.append((name, value))
+        pairs.append((name, value, item))
+    notes, problems = [], []
     with workspace() as run_dir, hwp_session(args.visible, args.timeout) as hwp:
         before = snapshot(hwp, src, run_dir / "before.hwpx", fields=True)
-        targets = {}
-        for name, value in pairs:
+        field_targets, labels = {}, []
+        for name, value, item in pairs:
             if "{{" in name:
                 matches = [name] if name in before["fields"] else []
             else:
                 matches = [key for key in before["fields"]
                            if key[:key.rfind("{{")] == name]
-            if not matches:
-                known = ", ".join(before["fields"]) or "none"
-                raise ComError(f"field {name!r} not found in {src.name} (fields: {known})")
             for key in matches:
-                targets[key] = value
-        open_document(hwp, src)
-        for key, value in targets.items():
+                field_targets[key] = value
+            if not matches:
+                labels.append(item)
+        base, cell_targets = src, []
+        if labels or args.below or args.cell:
+            # Cells without a field: edit the HWPX copy Hangul just exported,
+            # then let Hangul reopen that copy and save it in the output format.
+            base, log = run_dir / "cells.hwpx", io.StringIO()
+            try:
+                with contextlib.redirect_stdout(log):
+                    code, cell_targets = hwpx_edit.fill(
+                        str(run_dir / "before.hwpx"), str(base),
+                        labels, args.below, args.cell)
+            except hwpx_edit.EditError as exc:
+                known = ", ".join(before["fields"]) or "none"
+                raise ComError(f"{exc} (fields in {src.name}: {known})")
+            if code:
+                print(log.getvalue().strip())
+                print(f"FAIL verification of the cell edit; {out} left untouched")
+                return 1
+            notes.append("cells were written into an HWPX copy exported by Hangul, which "
+                         f"Hangul then reopened and saved as {out.suffix.lower()}")
+        expected_tables = copy.deepcopy(before["tables"])
+        for target in cell_targets:
+            for cell in expected_tables[target["table"]]["cells"]:
+                if (cell["row"], cell["col"]) == (target["row"], target["col"]):
+                    cell["text"] = target["text"]
+        if cell_targets and field_targets:
+            # A field value may land anywhere, so the final text cannot be
+            # compared cell by cell; check Hangul's reading of the cell edit first.
+            middle = snapshot(hwp, base, run_dir / "middle.hwpx")
+            problems += ["before the field fill: " + problem for problem in
+                         cell_problems(expected_tables, before["body"], middle)]
+        open_document(hwp, base)
+        for key, value in field_targets.items():
             hwp.hwp.PutFieldText(Field=key, Text=value)
         export(hwp, candidate, FORMATS[out.suffix.lower()])
         after = snapshot(hwp, candidate, run_dir / "after.hwpx", fields=True)
-    expected = dict(before["fields"], **targets)
-    problems = chk.compare_tables(before["tables"], after["tables"], text=False)
-    if list(after["fields"]) != list(expected):
-        problems.append(f"field list changed: {list(expected)} -> {list(after['fields'])}")
-    for key, value in expected.items():
+    # Field values, as Hangul reads them back. A cell field whose cell was
+    # filled as a cell target now reports that value; that is the request.
+    expected_fields = dict(before["fields"], **field_targets)
+    cell_values = {target["value"].strip() for target in cell_targets}
+    if list(after["fields"]) != list(expected_fields):
+        problems.append(f"field list changed: {list(expected_fields)} "
+                        f"-> {list(after['fields'])}")
+    for key, value in expected_fields.items():
         got = after["fields"].get(key)
-        if got is not None and got != value:
-            problems.append(f"field {key}: expected {value!r}, got {got!r}")
-    summary = "fill " + ", ".join(f"{key}={value!r}" for key, value in targets.items())
-    return publish(candidate, out, problems, summary,
-                   page_note(before["pages"], after["pages"]))
+        if got is None or got == value:
+            continue
+        if key not in field_targets and got.strip() in cell_values:
+            continue
+        problems.append(f"field {key}: expected {value!r}, got {got!r}")
+    # Tables: structure always. With cell targets only, every cell's text and
+    # the text outside tables must match as well.
+    if cell_targets and not field_targets:
+        problems += cell_problems(expected_tables, before["body"], after)
+    else:
+        problems += chk.compare_tables(before["tables"], after["tables"], text=False)
+        got_cells = {(index, cell["row"], cell["col"]): cell["text"]
+                     for index, spec in enumerate(after["tables"])
+                     for cell in spec["cells"]}
+        for target in cell_targets:
+            got = got_cells.get((target["table"], target["row"], target["col"]))
+            if got != target["text"]:
+                problems.append(f"table {target['table']} cell ({target['row']},"
+                                f"{target['col']}): expected {target['text']!r}, got {got!r}")
+    filled = [f"{key}={value!r}" for key, value in field_targets.items()]
+    filled += [f"table {t['table']} cell ({t['row']},{t['col']})"
+               + (f" [{t['label']}]" if t["label"] else "") + f"={t['value']!r}"
+               for t in cell_targets]
+    return publish(candidate, out, problems, "fill " + ", ".join(filled),
+                   notes + page_note(before["pages"], after["pages"]))
 
 
 def build_sample(hwp, path):
@@ -604,6 +685,11 @@ def cmd_selftest(args):
     step("convert hwp->pdf", com, ["convert", str(sample), "--out", str(work / "sample.pdf")])
     step("replace (hwp)", com, ["replace", str(sample), "Draft", "Final"])
     step("fill (hwp)", com, ["fill", str(sample), "name=홍길동", "--out", str(work / "filled.hwp")])
+    step("fill cells by label and address (hwp)", com,
+         ["fill", str(sample), "Draft=홍길동", "--below", "Draft=총무팀",
+          "--cell", "0:1:1=2026", "--out", str(work / "cells.hwp")])
+    step("fill cell + field together (hwp)", com,
+         ["fill", str(sample), "Draft=홍길동", "name=김철수", "--out", str(work / "mixed.hwp")])
     if have_hwpx:
         text = chk.document_text(str(as_hwpx))
         tables = chk.table_specs(str(as_hwpx))
@@ -622,6 +708,12 @@ def cmd_selftest(args):
                  "--out", str(cell)]):
             step("Hangul reopens the cell edit", com,
                  ["convert", str(cell), "--out", str(work / "cell.hwp")])
+        labeled = work / "labeled.hwpx"
+        if step("hwpx_edit fill (no Hangul)", hwpx_edit.main,
+                ["fill", str(as_hwpx), "Draft=홍길동", "--cell", "0:1:1=총무팀",
+                 "--out", str(labeled)]):
+            step("Hangul reopens the filled cells", com,
+                 ["convert", str(labeled), "--out", str(work / "labeled.hwp")])
     passed = sum(ok for _, ok in results)
     failed = [label for label, ok in results if not ok]
     if failed or args.keep:
@@ -650,6 +742,7 @@ def main(argv=None):
     cmd.set_defaults(func=cmd_probe)
     cmd = sub.add_parser("info", parents=[common], help="pages, tables, field values")
     cmd.add_argument("file")
+    cmd.add_argument("--cells", action="store_true", help="also list every table cell's text")
     cmd.set_defaults(func=cmd_info)
     cmd = sub.add_parser("convert", parents=[common], help="HWP <-> HWPX, or to PDF")
     cmd.add_argument("file")
@@ -661,16 +754,26 @@ def main(argv=None):
     cmd.add_argument("new")
     cmd.add_argument("--out")
     cmd.set_defaults(func=cmd_replace)
-    cmd = sub.add_parser("fill", parents=[common], help="set field values")
+    cmd = sub.add_parser("fill", parents=[common],
+                         help="fill fields, or empty table cells by label or address")
     cmd.add_argument("file")
-    cmd.add_argument("pairs", nargs="+", metavar="NAME=VALUE")
+    cmd.add_argument("pairs", nargs="*", metavar="NAME=VALUE",
+                     help="a field name, else a label cell (fills the cell to its right)")
+    cmd.add_argument("--below", action="append", default=[], metavar="LABEL=VALUE",
+                     help="fill the cell below the label cell (repeatable)")
+    cmd.add_argument("--cell", action="append", default=[], metavar="TABLE:ROW:COL=VALUE",
+                     help="fill a cell by address (repeatable)")
     cmd.add_argument("--out")
     cmd.set_defaults(func=cmd_fill)
     cmd = sub.add_parser("selftest", parents=[common],
                          help="build a sample document and run every command on it")
     cmd.add_argument("--keep", action="store_true", help="keep the test files")
     cmd.set_defaults(func=cmd_selftest)
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    if extra and args.cmd == "fill" and not any(item.startswith("-") for item in extra):
+        args.pairs += extra  # older argparse: NAME=VALUE given after an option
+    elif extra:
+        parser.error("unrecognized arguments: " + " ".join(extra))
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     try:

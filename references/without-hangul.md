@@ -1,6 +1,6 @@
 # Working without Hangul
 
-COM automation needs Windows with Hancom Office Hangul installed. Everywhere else, read the HWP 5.0 binary directly or use one of the external projects below. The binary recipe is adapted from [jkf87/hwp-mcp](https://github.com/jkf87/hwp-mcp) (MIT), `src/tools/hwp_reader.py`, checked against Hancom's public HWP 5.0 file-format spec (한글 문서 파일 형식 5.0). A runnable copy is bundled at `scripts/hwp_text.py` (`pip install olefile`): `python hwp_text.py FILE.hwp --out OUT.txt` extracts sections in numeric order and verifies the UTF-8 round-trip.
+COM automation needs Windows with Hancom Office Hangul installed. Everywhere else, read the HWP 5.0 binary directly or use one of the external projects below. The binary recipe is adapted from [jkf87/hwp-mcp](https://github.com/jkf87/hwp-mcp) (MIT; see NOTICE.md), `src/tools/hwp_reader.py`, checked against Hancom's public HWP 5.0 file-format spec (한글 문서 파일 형식 5.0). A runnable copy is bundled at `scripts/hwp_text.py` (`pip install olefile`): `python hwp_text.py FILE.hwp --out OUT.txt` extracts sections in numeric order and verifies the UTF-8 round-trip.
 
 ## Contents
 
@@ -124,7 +124,7 @@ Verify extraction against the success criteria: save the joined text as UTF-8, r
 - [neolord0/hwplib](https://github.com/neolord0/hwplib) — Java, Apache-2.0, Maven `kr.dogfoot:hwplib` (v1.1.11). Binary HWP read/write; `TextExtractor`, `FieldFinder` (누름틀), `ControlFinder`; table row insert/merge/delete, images, hyperlinks. No encrypted files, no format conversion, no page counts. Siblings: `hwpxlib` (HWPX), `hwp2hwpx` (conversion), `hwpdrawer` (rendering).
 - [chrisryugj/kordoc](https://github.com/chrisryugj/kordoc) — Node, MIT, npm. Converts HWP 3/5, HWPX, HWPML, PDF, DOCX, XLSX, and images → Markdown/JSON; Markdown → HWPX/HWP; `to-hwpx`; MCP server via `npx -y kordoc setup`. Offline: `KORDOC_OFFLINE=1`, `KORDOC_ROOT`.
 - [jkf87/hwp-mcp](https://github.com/jkf87/hwp-mcp) — Python MCP server, MIT. Windows COM control tools plus cross-platform `hwp_read_file`. Run `uvx --from git+https://github.com/jkf87/hwp-mcp hwp-mcp`; the PyPI package named `hwp-mcp` is a different project.
-- [Canine89/hwpxskill](https://github.com/Canine89/hwpxskill) — Python agent skill for XML-first HWPX editing with verification guards (hwpx-xml-editing.md). Refuses `.hwp` writes by design.
+- [Canine89/hwpxskill](https://github.com/Canine89/hwpxskill) — Python agent skill for XML-first HWPX editing with verification guards (hwpx-xml-editing.md). Refuses `.hwp` writes by design. No license declared.
 
 ## Choosing a route
 
@@ -137,4 +137,4 @@ Verify extraction against the success criteria: save the joined text as UTF-8, r
 | MCP integration | hwp-mcp (Windows control) or kordoc (conversion) |
 | Writing binary HWP | hwplib — do not hand-roll |
 
-All cited projects are MIT or Apache-2.0; check the license before vendoring code.
+Licenses as checked on 2026-12-15: rhwp MIT, hwplib Apache-2.0, kordoc MIT, hwp-mcp MIT (stated in its README and `pyproject.toml`; it has no LICENSE file), hwpxskill none declared (all rights reserved by default: use it as a tool or link to it, do not copy its code). Details are in NOTICE.md; check again before vendoring code.

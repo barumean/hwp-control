@@ -5,7 +5,7 @@
 - **하이브리드 접근**: Windows COM 자동화(한글 엔진 직접 제어) + 한글 없이 HWPX XML 직접 편집
 - **자체 완결형**: 폴더 하나만 복사하면 어느 머신·어느 작업 디렉터리에서든 동작 (외부 저장소 의존 없음)
 - **검증 우선**: 모든 편집은 저장본을 다시 열어 확인하기 전까지 성공으로 간주하지 않음
-- **번들 스크립트**: 셀별 텍스트/병합 형상 비교, 숫자 섹션 순서, manifest/spine 검증, HWP 바이너리 텍스트 추출, 셀 치환·표 너비 단발성 편집(검증 내장), 한글(COM) 실행으로 형식 변환·전체 치환·누름틀 채우기(검증 내장)
+- **번들 스크립트**: 셀별 텍스트/병합 형상 비교, 숫자 섹션 순서, manifest/spine 검증, HWP 바이너리 텍스트 추출, 셀 치환·빈 칸 채우기·표 너비 단발성 편집(검증 내장), 한글(COM) 실행으로 형식 변환·전체 치환·양식 채우기(검증 내장)
 
 ## 요구 사항
 
@@ -17,20 +17,20 @@
 
 실측 검증 환경: Hancom Office NEO 9.6.1 / pyhwpx 1.7.2. 다른 버전에서는 `hasattr`로 API 존재를 먼저 확인하고 저장 결과 검증으로 판정하세요. 버전별 호환성은 [SKILL.md](SKILL.md)의 Version compatibility 참고.
 
-`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 10단계를 모두 통과했습니다. 한글 실행·보안 모듈 등록·종료, `info`, `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP), `replace`(HWP·HWPX), `fill`, 그리고 `hwpx_edit.py`로 고친 파일을 한글이 다시 여는 것까지입니다. 샘플은 작게 만든 문서라서 실제 양식에서는 다루지 못한 경우가 나올 수 있습니다. 처음 쓰는 컴퓨터나 다른 한글 버전에서는 아래 두 명령으로 먼저 확인하세요.
+`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 14단계를 모두 통과했습니다. 한글 실행·보안 모듈 등록·종료, `info`, `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP), `replace`(HWP·HWPX), `fill`(누름틀, 이름·주소로 빈 칸, 누름틀과 빈 칸 함께), 그리고 `hwpx_edit.py`로 고친 파일(셀 치환, 표 너비, 빈 칸 채우기)을 한글이 다시 여는 것까지입니다. 샘플은 작게 만든 문서라서 실제 양식에서는 다루지 못한 경우가 나올 수 있습니다. 처음 쓰는 컴퓨터나 다른 한글 버전에서는 아래 두 명령으로 먼저 확인하세요.
 
 ```
 python scripts/hwp_com.py probe --launch    # 한글 실행·보안 모듈 등록·종료
 python scripts/hwp_com.py selftest          # 샘플 문서를 만들어 모든 명령을 실행, 단계별 PASS/FAIL 출력
 ```
 
-`selftest`는 임시 폴더에 샘플 문서(문단, 2×2 표, 누름틀)를 만들고 변환·치환·누름틀 채우기와 한글 없는 HWPX 편집 결과를 한글이 다시 여는지까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
+`selftest`는 임시 폴더에 샘플 문서(문단, 2×2 표, 누름틀)를 만들고 변환·치환·누름틀 채우기·빈 칸 채우기와 한글 없는 HWPX 편집 결과를 한글이 다시 여는지까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
 
 ## 사용법
 
 ### 1. 준비
 
-1. 위 방법으로 스킬 폴더를 설치합니다.
+1. 스킬 폴더(`hwp-control`)를 에이전트의 스킬 위치에 넣어 둡니다.
 2. 편집할 문서가 있는 폴더에서 에이전트(`claude` 또는 `codex`)를 실행합니다.
 3. 한글을 띄워서 하는 작업(서식, 양식 채우기, `.hwp` 편집)이 필요하면 Windows에 한글과 `pyhwpx`를 설치해 둡니다. HWPX 표 편집과 텍스트 추출만 할 때는 Python만 있으면 됩니다.
 
@@ -140,24 +140,59 @@ python scripts/hwp_com.py convert 보고서.hwp --out 보고서.hwpx
 
 `.hwp` 문서의 표 한 칸이나 표 너비를 고칠 때는 HWPX로 바꾼 뒤 위의 `hwpx_edit.py` 명령을 쓰고, 결과를 다시 `.hwp`로 바꿉니다.
 
-**그 밖의 한글 작업** (Windows + 한글 필요)
+**누름틀이 없는 양식 채우기** (`.hwpx`는 한글 불필요, `.hwp`는 Windows + 한글 필요)
 
-> `신청서.hwp`에서 '성명' 오른쪽 칸에 홍길동, '소속' 오른쪽 칸에 총무팀을 넣고 `신청서_작성.hwp`로 저장해줘
+> `신청서.hwpx`에서 '성명' 오른쪽 칸에 홍길동, '소속' 오른쪽 칸에 총무팀을 넣어줘
+
+```
+python scripts/hwpx_check.py tables 신청서.hwpx --cells
+python scripts/hwpx_edit.py fill 신청서.hwpx 성명=홍길동 소속=총무팀
+```
+
+```
+table 0 (0,0) '성  명'
+table 0 (0,1) ''
+table 0 (1,0) '소속'
+table 0 (1,1) ''
+```
+
+```
+OK fill table 0 cell (0,1) [성명] = '홍길동', table 0 cell (1,1) [소속] = '총무팀'; verified; saved …/신청서_edited.hwpx
+```
+
+`tables --cells`는 모든 표의 칸을 `표 (행,열) '내용'` 형식으로 보여줍니다. `성명=홍길동`은 내용 전체가 `성명`인 칸을 찾아(띄어쓰기는 무시하므로 `성  명`도 찾습니다) 그 오른쪽 칸에 값을 넣습니다. 병합된 칸도 처리합니다.
+
+- 아래 칸에 넣기: `--below 비고=없음`
+- 칸을 직접 지정하기: `--cell 0:1:1=총무팀` (표:행:열, 0부터)
+- 같은 이름의 칸이 여러 개일 때: 명령이 멈추고 위치를 알려줍니다. `성명{{1}}=홍길동`처럼 몇 번째인지(0부터) 정하거나 `--cell`을 씁니다.
+- 대상 칸에 이미 글자·그림·누름틀이 있으면 덮어쓰지 않고 멈춥니다(종료 코드 2). 있는 글자를 바꾸려면 `replace --cell`을 씁니다.
+
+`.hwp` 양식은 한글을 거칩니다. 명령은 누름틀 채우기와 같습니다.
+
+```
+python scripts/hwp_com.py info 신청서.hwp --cells
+python scripts/hwp_com.py fill 신청서.hwp 성명=홍길동 소속=총무팀 --out 신청서_작성.hwp
+```
+
+`성명`이라는 누름틀이 있으면 누름틀을 채우고, 없으면 `성명` 칸의 오른쪽 칸을 채웁니다. 그래서 누름틀과 빈 칸이 섞인 양식도 한 번에 채울 수 있습니다. 칸은 한글이 내보낸 HWPX 사본에 써넣고, 한글이 그 사본을 다시 열어 원하는 형식으로 저장합니다(결과에 `NOTE:` 줄로 표시). 저장본을 다시 열어 채운 칸과 나머지 칸·본문이 맞는지 확인한 뒤에만 결과 파일을 만듭니다.
+
+**그 밖의 한글 작업** (Windows + 한글 필요)
 
 > `보고서.hwp`의 모든 표 바깥 테두리를 0.4mm 실선으로 바꿔줘
 
-누름틀이 없는 양식의 칸 채우기, 테두리·서식, 그림 같은 작업에는 한 줄짜리 명령이 없습니다. 에이전트가 `references/`의 레시피를 읽고 `hwp_com.py`의 세션 도우미 위에 파이썬 스크립트를 작성해 편집·저장·재검증·종료까지 수행합니다. 위의 한 줄 명령보다 시간이 더 걸립니다.
+테두리·서식, 그림 같은 작업에는 한 줄짜리 명령이 없습니다. 에이전트가 `references/`의 레시피를 읽고 `hwp_com.py`의 세션 도우미 위에 파이썬 스크립트를 작성해 편집·저장·재검증·종료까지 수행합니다. 위의 한 줄 명령보다 시간이 더 걸립니다.
 
 ### 4. 환경별로 할 수 있는 일
 
 | 작업 | 한글 없음 (모든 OS) | Windows + 한글 |
 |---|---|---|
 | HWPX 글·표 구조 읽기 | 가능 | 가능 |
-| HWPX 표 셀 치환, 표 너비 | 가능 (한 줄 명령) | 가능 |
+| HWPX 표 셀 치환, 빈 칸 채우기, 표 너비 | 가능 (한 줄 명령) | 가능 |
 | HWP 글 추출 | 가능 (`olefile`) | 가능 |
 | HWP ↔ HWPX 변환, PDF 만들기 | 불가 | 가능 (한 줄 명령) |
 | 문서 전체 치환, 누름틀 채우기 (HWP·HWPX) | 불가 | 가능 (한 줄 명령) |
-| 서식·테두리, 그림, 누름틀 없는 양식 채우기 | 불가 | 가능 (에이전트가 스크립트 작성) |
+| HWP 양식의 빈 칸 채우기 | 불가 | 가능 (한 줄 명령) |
+| 서식·테두리, 그림 | 불가 | 가능 (에이전트가 스크립트 작성) |
 
 ### 5. 결과 확인
 
@@ -184,6 +219,9 @@ python scripts/hwp_com.py convert 보고서.hwp --out 보고서.hwpx
 | 문서를 열 수 없다고 함 | 암호가 걸렸거나 배포용 문서입니다. 스킬은 이를 우회하지 않습니다. 원본 파일을 받아 쓰세요. |
 | 같은 문서가 한글에 열려 있음 | 한글에서 닫은 뒤 다시 요청하세요. |
 | `not found in table … cell …` | 표 번호나 칸 위치가 다릅니다. "표 목록과 칸 내용을 먼저 보여줘"라고 요청해 위치를 확인하세요. |
+| `label … not found` | 그 글자만 들어 있는 칸이 없습니다. `tables --cells`(또는 `info --cells`)로 칸 내용을 확인해, 보이는 그대로 이름을 주세요. `성명:`처럼 기호가 붙어 있으면 기호까지 넣어야 합니다. |
+| `label … matches N cells` | 같은 이름의 칸이 여러 개입니다. 안내된 위치를 보고 `이름{{번호}}=값`이나 `--cell 표:행:열=값`으로 하나를 정하세요. |
+| `already contains …` / `holds an object or a field` | 채우려는 칸이 비어 있지 않습니다. 있는 글자를 바꾸려면 `replace --cell`, 누름틀이면 누름틀 이름으로 `hwp_com.py fill`을 쓰세요. |
 | `spans a tab, line break, field marker, or object` | 바꿀 글자 중간에 탭이나 줄바꿈이 있습니다. 탭 앞뒤를 나눠서 각각 바꾸도록 요청하세요. |
 
 ### 스크립트 직접 실행
@@ -193,21 +231,22 @@ python scripts/hwp_com.py convert 보고서.hwp --out 보고서.hwpx
 ```
 python scripts/hwpx_check.py text     FILE.hwpx      # 문단별 한 줄 텍스트 (줄바꿈·탭 보존)
 python scripts/hwpx_check.py sections FILE.hwpx      # 숫자 섹션 순서 (section2 < section10)
-python scripts/hwpx_check.py tables   FILE.hwpx      # 표/셀 주소·병합 형상·셀별 텍스트 (--brief: 표당 한 줄)
+python scripts/hwpx_check.py tables   FILE.hwpx      # 표/셀 주소·병합 형상·셀별 텍스트 (--brief: 표당 한 줄, --cells: 칸당 한 줄)
 python scripts/hwpx_check.py compare  BEFORE.hwpx AFTER.hwpx   # 변경 감지 시 exit 1
 python scripts/hwpx_check.py manifest FILE.hwpx      # manifest/spine 구조 검증
 python scripts/hwp_text.py FILE.hwp --out out.txt    # HWP 5.0 텍스트 추출 + UTF-8 왕복 검증
 python scripts/hwpx_edit.py replace FILE.hwpx --cell 0:0:0 Draft Final  # 대상 셀만 치환 + 자동 검증
+python scripts/hwpx_edit.py fill    FILE.hwpx 성명=홍길동 --below 비고=없음 --cell 0:1:1=총무팀   # 빈 칸 채우기 + 자동 검증
 python scripts/hwpx_edit.py width   FILE.hwpx --table 0 --mm 150        # 표 너비 조절 + 자동 검증
 python scripts/hwpx_edit.py width   FILE.hwpx --table 0 --mm 150 --out 결과.hwpx   # 결과 경로 지정
 
 # 아래는 Windows + 한글 + pyhwpx 필요
 python scripts/hwp_com.py probe                      # COM 사용 가능 여부 (--launch: 한글을 한 번 실행해 확인)
 python scripts/hwp_com.py selftest                   # 샘플 문서로 모든 명령을 점검 (--keep: 결과 파일 보존)
-python scripts/hwp_com.py info    FILE.hwp           # 쪽수, 표 목록, 누름틀 이름·값
+python scripts/hwp_com.py info    FILE.hwp           # 쪽수, 표 목록, 누름틀 이름·값 (--cells: 칸 내용까지)
 python scripts/hwp_com.py convert FILE.hwp --out FILE.hwpx     # HWP ↔ HWPX, PDF 변환 + 자동 검증
 python scripts/hwp_com.py replace FILE.hwp OLD NEW             # 문서 전체 치환 + 자동 검증
-python scripts/hwp_com.py fill    FILE.hwp 성명=홍길동          # 누름틀 채우기 + 자동 검증
+python scripts/hwp_com.py fill    FILE.hwp 성명=홍길동          # 누름틀(없으면 '성명' 오른쪽 빈 칸) 채우기 + 자동 검증
 python scripts/hwp_com.py replace FILE.hwp OLD NEW --visible   # 한글 창을 보이게 실행 (대화상자 확인용)
 ```
 
@@ -230,20 +269,20 @@ references/
 scripts/
   hwpx_check.py                 HWPX 검증 헬퍼 (표준 라이브러리만)
   hwp_text.py                   HWP 텍스트 추출 (olefile)
-  hwpx_edit.py                  단발성 셀 치환/표 너비 편집 + 검증 (표준 라이브러리만)
-  hwp_com.py                    한글(COM) 실행: 환경 점검, 변환, 전체 치환, 누름틀 채우기 + 검증, 세션 도우미 (pyhwpx)
+  hwpx_edit.py                  단발성 셀 치환/빈 칸 채우기/표 너비 편집 + 검증 (표준 라이브러리만)
+  hwp_com.py                    한글(COM) 실행: 환경 점검, 변환, 전체 치환, 양식 채우기(누름틀·빈 칸) + 검증, 세션 도우미 (pyhwpx)
 ```
 
 ## 참고 프로젝트
 
-이 스킬은 아래 프로젝트들과 한컴 공식 자동화 문서를 참고해 작성했습니다. 라이선스 조건은 [NOTICE.md](NOTICE.md)를 확인하세요.
+이 스킬은 아래 프로젝트들과 한컴 공식 자동화 문서를 참고해 작성했습니다. 괄호 안은 2026-12-15에 확인한 라이선스이고, 확인 근거와 이 저장소에서 쓴 곳은 [NOTICE.md](NOTICE.md)에 있습니다.
 
-- [jkf87/hwp-mcp](https://github.com/jkf87/hwp-mcp) — HWP MCP 서버 (COM 편집 레시피 참고)
-- [Canine89/hwpxskill](https://github.com/Canine89/hwpxskill) — HWPX XML 편집 스킬 (직접 편집 규칙 참고)
-- [edwardkim/rhwp](https://github.com/edwardkim/rhwp) — Rust/WASM HWP 뷰어·에디터 (MIT)
-- [neolord0/hwplib](https://github.com/neolord0/hwplib) — Java HWP 라이브러리 (Apache-2.0)
-- [chrisryugj/kordoc](https://github.com/chrisryugj/kordoc) — 한국 공문서 변환 라이브러리·CLI·MCP (MIT)
+- [jkf87/hwp-mcp](https://github.com/jkf87/hwp-mcp) — HWP MCP 서버. COM 편집 레시피와 HWP 텍스트 추출 코드의 바탕 (MIT)
+- [Canine89/hwpxskill](https://github.com/Canine89/hwpxskill) — HWPX XML 편집 스킬. 직접 편집 규칙 참고, 코드는 가져오지 않음 (라이선스 표시 없음)
+- [edwardkim/rhwp](https://github.com/edwardkim/rhwp) — Rust/WASM HWP 뷰어·에디터. 소개만 (MIT)
+- [neolord0/hwplib](https://github.com/neolord0/hwplib) — Java HWP 라이브러리. 소개만 (Apache-2.0)
+- [chrisryugj/kordoc](https://github.com/chrisryugj/kordoc) — 한국 공문서 변환 라이브러리·CLI·MCP. 소개만 (MIT)
 
 ## 라이선스
 
-MIT — [LICENSE](LICENSE) 참고. 참고 프로젝트의 라이선스 조건은 [NOTICE.md](NOTICE.md) 참고.
+이 저장소는 MIT 라이선스입니다([LICENSE](LICENSE)). 참고 프로젝트별 라이선스와 번들 스크립트의 출처는 [NOTICE.md](NOTICE.md)에 있습니다.

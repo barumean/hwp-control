@@ -1,6 +1,6 @@
 # COM content editing
 
-Text, table, picture, and field operations through Hangul automation actions. Adapted from [jkf87/hwp-mcp](https://github.com/jkf87/hwp-mcp) (MIT), `src/tools/hwp_controller.py` — shown in raw `win32com` style (`hwp` = `HWPFrame.HwpObject`); `pyhwpx` exposes the same actions via `hwp.hwp`, `hwp.HAction`, `hwp.HParameterSet`.
+Text, table, picture, and field operations through Hangul automation actions. Adapted from [jkf87/hwp-mcp](https://github.com/jkf87/hwp-mcp) (MIT; see NOTICE.md), `src/tools/hwp_controller.py` — shown in raw `win32com` style (`hwp` = `HWPFrame.HwpObject`); `pyhwpx` exposes the same actions via `hwp.hwp`, `hwp.HAction`, `hwp.HParameterSet`.
 
 ## Contents
 
@@ -149,6 +149,8 @@ found = hwp.HAction.Execute("RepeatFind", pset.HSet)
 - Read cell text: `TableSelCell` → `Copy` → read the clipboard (`win32clipboard`, `CF_UNICODETEXT`). COM has no direct cell-text getter.
 
 ## Label-based form filling
+
+Prefer the bundled commands: `scripts/hwp_com.py fill FILE LABEL=VALUE` (or `scripts/hwpx_edit.py fill` without Hangul) finds the label cell and its right/lower neighbour from the HWPX cell addresses, refuses occupied cells, and verifies the saved result. Use the caret recipe below only for what they refuse or do not cover (appending to a cell that already has text, multi-step paths, cells holding objects).
 
 1. `MoveDocBegin`, then `RepeatFind` the label (repeat for the n-th occurrence).
 2. `TableSelCell` → `Cancel` to anchor the caret in the label cell.
