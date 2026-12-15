@@ -579,9 +579,14 @@ def cmd_selftest(args):
     com = lambda argv: main(argv + flags)
     sample, as_hwpx = work / "sample.hwp", work / "sample.hwpx"
     print(f"--- build sample: {sample}", flush=True)
-    with hwp_session(args.visible, args.timeout) as hwp:
-        print(f"Hangul version: {hwp.hwp.Version}")
-        build_sample(hwp, sample)
+    try:
+        with hwp_session(args.visible, args.timeout) as hwp:
+            print(f"Hangul version: {hwp.hwp.Version}")
+            build_sample(hwp, sample)
+    except Exception:
+        with contextlib.suppress(OSError):
+            work.rmdir()
+        raise
     step("info", com, ["info", str(sample)])
     have_hwpx = step("convert hwp->hwpx", com, ["convert", str(sample), "--out", str(as_hwpx)])
     step("convert hwp->pdf", com, ["convert", str(sample), "--out", str(work / "sample.pdf")])
