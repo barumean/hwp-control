@@ -16,7 +16,7 @@
 
 | 파일 | 출처 |
 |---|---|
-| `scripts/hwp_text.py` | hwp-mcp(MIT)의 `src/tools/hwp_reader.py`를 바탕으로 고쳐 쓴 코드입니다. HWP 5.0 파일 형식의 공개된 구조(OLE 컨테이너, zlib 압축, UTF-16LE 텍스트 레코드)를 따릅니다. |
+| `scripts/hwp_text.py` | hwp-mcp(MIT)의 `src/tools/hwp_reader.py`를 바탕으로 고쳐 쓴 코드입니다. HWP 5.0 파일 형식의 공개된 구조(OLE 컨테이너, zlib 압축, UTF-16LE 텍스트 레코드)를 따릅니다. `--structure`(레코드의 단계로 표 칸·캡션·머리말 등을 구분)는 같은 공개 구조를 보고 이 저장소에서 새로 작성했습니다. 시험에는 hwplib의 샘플 HWP 파일을 입력으로만 썼고, 그 파일과 코드는 이 저장소에 들어 있지 않습니다. |
 | `scripts/hwpx_check.py`, `scripts/hwpx_edit.py` | 이 저장소에서 새로 작성했습니다. 표준 라이브러리만 쓰고, HWPX(OWPML) 공개 규격의 요소 이름을 따릅니다. |
 | `scripts/hwp_com.py` | 이 저장소에서 새로 작성했습니다. `pyhwpx`를 설치된 라이브러리로 불러 쓰며 그 코드를 담고 있지 않습니다. |
 

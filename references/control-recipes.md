@@ -6,8 +6,8 @@ Dependencies for this COM route: Windows, Hancom Office Hangul (verified on Offi
 
 Bundled verification helpers (stdlib only, run from any directory):
 
-- `scripts/hwpx_check.py` — mixed-content text, numeric section order, per-table cell geometry/text, before/after comparison, manifest/spine validation.
-- `scripts/hwp_text.py` — HWP 5.0 binary text extraction without Hangul (needs `olefile`).
+- `scripts/hwpx_check.py` — mixed-content text (optionally one paragraph per line with its location), numeric section order, per-table cell geometry/text, forced page breaks, before/after comparison (`compare`, `diff`), manifest/spine validation.
+- `scripts/hwp_text.py` — HWP 5.0 binary text extraction without Hangul (needs `olefile`); `--structure` adds locations and forced breaks.
 - `scripts/hwp_com.py` — the session setup, open/edit-mode check, quit, and temp cleanup below, packaged as `hwp_session()`, `open_document()`, `export()`, `snapshot()`. Import these in new scripts (`sys.path.insert(0, "<skill>/scripts")`) rather than copying the snippets.
 
 ## Contents

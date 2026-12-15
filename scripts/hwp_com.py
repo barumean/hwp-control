@@ -2,34 +2,71 @@
 
 Needs Windows + Hancom Hangul + `pip install pyhwpx`. Run from any directory:
     python hwp_com.py probe   [--launch]
-    python hwp_com.py info    FILE [--cells]
+    python hwp_com.py info    FILE [--cells] [--structure] [--breaks] [--find TEXT]
+    python hwp_com.py pages   FILE
+    python hwp_com.py layout-diff BEFORE AFTER
     python hwp_com.py convert FILE --out OUT.(hwp|hwpx|pdf)
-    python hwp_com.py replace FILE OLD NEW [--out OUT]
+    python hwp_com.py replace FILE OLD NEW
+    python hwp_com.py replace FILE --pairs PAIRS.tsv [--skip-missing]
+    python hwp_com.py replace FILE OLD NEW (--nth N | --after TEXT |
+                              --cell TABLE:ROW:COL |
+                              --anchor CELLTEXT [--move left|right|up|down ...])
     python hwp_com.py fill    FILE NAME=VALUE [...] [--below LABEL=VALUE]
-                              [--cell TABLE:ROW:COL=VALUE] [--out OUT]
+                              [--cell TABLE:ROW:COL=VALUE]
+    python hwp_com.py delete-range FILE START [END] [--inclusive]
+    python hwp_com.py move-range   FILE START [END] [--inclusive]
+                                   (--before TARGET | --after TARGET)
+    python hwp_com.py insert-after FILE ANCHOR TEXT [--like PARAGRAPH]
+    python hwp_com.py join         FILE PARAGRAPH [--sep TEXT] [--line-breaks]
+    python hwp_com.py page-break   FILE PARAGRAPH (--on | --off)
+    python hwp_com.py width        FILE --table TABLE (--mm MM | --hu HU)
     python hwp_com.py selftest [--keep]
+Editing commands take --out OUT (default FILE_edited.EXT) or --in-place.
 
 `probe` reports whether the COM route is usable (works on any OS; `--launch`
 also starts Hangul once). `info` prints pages, tables, and field values;
-`--cells` adds every table cell's text. `convert` changes format (HWP <-> HWPX,
-or to PDF). `replace` replaces text in the whole document.
+`--cells` adds every table cell's text, `--structure` every paragraph with its
+location (`[@12]`, `[@12 table 3 (2,1)]`, `[@12 caption table 3]`, `[@12
+header]`, ...; forced line breaks shown as ⏎), `--breaks` the forced page
+breaks, `--find TEXT` the numbered occurrences of TEXT. `pages` prints each
+page's first line and character count and marks pages with few characters.
+`layout-diff` compares two files: page count, changed paragraphs, forced page
+breaks, and where each page starts (it exits 1 when they differ). `convert`
+changes format (HWP <-> HWPX, or to PDF).
+
+`replace FILE OLD NEW` replaces text in the whole document, header, footer and
+captions included. `--pairs` runs many replacements in one Hangul session and
+verifies once: a UTF-8 file with one `OLD<TAB>NEW` per line, applied top to
+bottom; a pair that is not found stops the command before anything is written
+unless `--skip-missing` is given. With `--nth`, `--after`, `--cell`, or
+`--anchor` only one occurrence or one table cell is changed (see hwpx_edit.py
+for these options and for the paragraph commands below).
 
 `fill` fills a form. `NAME=VALUE` sets the field called NAME (click-here field
 or cell field; every field with that name, `NAME{{n}}` only the n-th). When no
 field has that name, NAME is taken as a label: the cell whose whole text is
 NAME (spaces ignored), and VALUE goes into the empty cell to its right.
-`--below` fills the cell under a label, `--cell` a cell by address. Cells are
-written into an HWPX copy exported by Hangul (see hwpx_edit.py fill), which
-Hangul then reopens and saves in the output format.
+`--below` fills the cell under a label, `--cell` a cell by address.
+
+`delete-range`, `move-range`, `insert-after`, `join`, `page-break`, and `width`
+are the hwpx_edit.py commands, usable on .hwp as well. A paragraph is named
+`@N` (as `info --structure` numbers it) or by the text it starts with. These
+commands, position-specific `replace`, and cell `fill` all work the same way:
+Hangul exports an HWPX copy, hwpx_edit.py edits that copy, Hangul reopens it
+and saves it in the output format, and the saved file is read back once more
+and compared with the edit.
 
 `selftest` builds a sample document in a temp folder and runs every command
-(plus the Hangul-free HWPX edits) against it, printing PASS/FAIL per step.
+against it, printing PASS/FAIL per step.
 
-Never modifies the source. Hangul runs hidden in its own instance, writes a
-candidate file, and the candidate is reopened and checked (requested change
-applied, table structure and other text preserved) before it replaces the
-output path. Exit codes: 0 verified, 1 verification failed (previous output
-kept), 2 usage/target/environment error, 3 Hangul stopped responding.
+Never modifies the source unless --in-place is given (use that only on a
+working copy). Hangul runs hidden in its own instance, writes a candidate
+file, and the candidate is reopened and checked (requested change applied,
+table structure, other text, and forced page breaks preserved) before it
+replaces the output path. Exit codes: 0 verified, 1 verification failed
+(previous output kept), 2 usage/target/environment error, 3 Hangul stopped
+responding. A hidden Hangul is given 180 seconds plus 30 per MB of the files
+involved; `--timeout` sets another limit.
 
 For other COM work, import the session helpers instead of rebuilding them:
     from hwp_com import hwp_session, open_document, export
@@ -37,8 +74,12 @@ For other COM work, import the session helpers instead of rebuilding them:
         open_document(hwp, path)
         ...
         export(hwp, out_path, "HWP")
+Do not name your own script after a standard-library module (inspect.py,
+string.py, types.py, ...): it would be imported in place of that module and
+pyhwpx would fail to load.
 """
 import argparse
+import collections
 import contextlib
 import copy
 import importlib.util
@@ -55,6 +96,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwpx_check as chk
+import hwpx_edit
 
 FORMATS = {".hwp": "HWP", ".hwpx": "HWPX", ".pdf": "PDF"}
 SECURITY_VALUE = "FilePathCheckerModule"
@@ -62,6 +104,9 @@ SECURITY_KEYS = (r"Software\HNC\HwpAutomation\Modules",
                  r"Software\HNC\HwpUserAction\Modules")
 HANGUL_FREE = "hwpx_check.py, hwpx_edit.py, hwp_text.py"
 DEFAULT_TIMEOUT = 180
+TIMEOUT_PER_MB = 30
+XML_COMMANDS = ("width", "delete-range", "move-range", "insert-after", "join", "page-break")
+SPARSE_SHARE = 0.4
 
 
 class ComError(Exception):
@@ -152,10 +197,11 @@ def quit_hangul(hwp, timeout=10):
 def start_watchdog(seconds):
     """Exit with code 3 if Hangul blocks (usually on a hidden dialog)."""
     def fire():
-        print(f"TIMEOUT: Hangul did not respond within {seconds}s; a dialog is probably "
-              "waiting (password, recovery, 접근 허용). A hidden Hwp.exe may still be "
-              "running: end it in Task Manager, then rerun with --visible to see the "
-              "dialog", flush=True)
+        print(f"TIMEOUT: Hangul did not finish within {seconds}s. Either the file needs "
+              "longer (rerun with a larger --timeout, for example --timeout 1200), or a "
+              "dialog is waiting (password, recovery, 접근 허용; rerun with --visible to "
+              "see it). A hidden Hwp.exe may still be running: end it in Task Manager "
+              "first", file=sys.__stdout__, flush=True)
         os._exit(3)
 
     timer = threading.Timer(seconds, fire)
@@ -164,12 +210,21 @@ def start_watchdog(seconds):
     return timer
 
 
+def session_timeout(args, *paths):
+    """--timeout as given; otherwise 180 s plus 30 s per MB of the files involved."""
+    if args.timeout is not None:
+        return args.timeout
+    size = sum(os.path.getsize(path) for path in paths if os.path.isfile(path))
+    return DEFAULT_TIMEOUT + TIMEOUT_PER_MB * (size // 2 ** 20)
+
+
 @contextlib.contextmanager
 def hwp_session(visible=False, timeout=DEFAULT_TIMEOUT):
     """Launch Hangul, yield the pyhwpx.Hwp object, always quit afterwards.
 
     The watchdog covers the whole session when Hangul is hidden; pass
-    timeout=0 (or visible=True) to wait indefinitely.
+    timeout=0 (or visible=True) to wait indefinitely. A large file needs more
+    than the default: several minutes for tens of MB.
     """
     watchdog = start_watchdog(timeout) if timeout and not visible else None
     try:
@@ -286,16 +341,51 @@ def replace_all(hwp, old, new):
     raw.HAction.Execute("AllReplace", pset.HSet)
 
 
-def snapshot(hwp, path, temp_hwpx, fields=False):
+def read_package(path):
+    """What the stdlib parser reads from an HWPX file."""
+    roots = chk.section_roots(str(path))
+    return {"roots": roots,
+            "tables": chk.table_specs(str(path)),
+            "text": chk.document_text(str(path)),
+            "body": chk.document_text(str(path), tables=False),
+            "breaks": [(item["para"], item["kind"], item["nested"])
+                       for item in chk.forced_breaks(roots)]}
+
+
+def snapshot(hwp, path, temp_hwpx, fields=False, pages=False):
     """Open path from disk and read it back through a fresh HWPX export."""
     open_document(hwp, path, edit=False)
     state = {"pages": page_count(hwp),
              "fields": read_fields(hwp) if fields else {}}
+    if pages:
+        state["page_rows"] = page_rows(hwp, state["pages"] or 0)
     export(hwp, temp_hwpx, "HWPX")
-    state["tables"] = chk.table_specs(str(temp_hwpx))
-    state["text"] = chk.document_text(str(temp_hwpx))
-    state["body"] = chk.document_text(str(temp_hwpx), tables=False)
+    state.update(read_package(temp_hwpx))
     return state
+
+
+def page_rows(hwp, count):
+    """Per page, as Hangul lays the document out: first line and character count.
+
+    GetPageText returns the page's body text first, then the text of its
+    tables and text boxes, so `first` is the first body line when there is one.
+    """
+    rows = []
+    for index in range(count):
+        text = hwp.hwp.GetPageText(pgno=index, option=0xFFFFFFFF) or ""
+        lines = [line.strip() for line in text.replace("\r", "\n").split("\n")
+                 if line.strip()]
+        rows.append({"first": lines[0] if lines else "",
+                     "chars": sum(len("".join(line.split())) for line in lines)})
+    return rows
+
+
+def sparse_pages(rows):
+    """(median characters per page, indexes of pages far below it)."""
+    counts = sorted(row["chars"] for row in rows)
+    median = counts[len(counts) // 2] if counts else 0
+    return median, [index for index, row in enumerate(rows)
+                    if row["chars"] < SPARSE_SHARE * median]
 
 
 # --- files -----------------------------------------------------------------
@@ -333,14 +423,20 @@ def resolve_paths(args, default_suffix=None):
         raise ComError(f"source not found: {src}")
     if src.suffix.lower() not in (".hwp", ".hwpx"):
         raise ComError(f"unsupported source type {src.suffix!r} (need .hwp or .hwpx)")
-    if args.out:
+    in_place = getattr(args, "in_place", False)
+    if in_place and args.out:
+        raise ComError("give --out or --in-place, not both")
+    if in_place:
+        out = src
+    elif args.out:
         out = Path(args.out).resolve()
     elif default_suffix:
         out = src.with_name(src.stem + default_suffix + src.suffix)
     else:
         raise ComError("--out is required")
-    if out == src:
-        raise ComError("output must differ from the source (originals are never modified)")
+    if out == src and not in_place:
+        raise ComError("output must differ from the source (originals are never modified); "
+                       "to overwrite a working copy on purpose, use --in-place")
     if out.suffix.lower() not in FORMATS:
         raise ComError(f"unsupported output type {out.suffix!r} (use .hwp, .hwpx, or .pdf)")
     candidate = out.with_name(out.stem + "_checking" + out.suffix)
@@ -384,8 +480,30 @@ def cell_problems(expected_tables, body, state):
 
 def page_note(before, after):
     if before is not None and after is not None and before != after:
-        return [f"page count changed {before} -> {after}; check the layout in Hangul"]
+        return [f"page count changed {before} -> {after}; check the layout "
+                "(hwp_com.py layout-diff BEFORE AFTER)"]
     return []
+
+
+def break_problems(expected, actual):
+    """Forced page/column breaks and section starts must sit where expected."""
+    def names(items):
+        return ", ".join(f"{kind} break at @{para}" + (" (nested)" if nested else "")
+                         for para, kind, nested in items)
+
+    lost = [item for item in expected if item not in actual]
+    added = [item for item in actual if item not in expected]
+    problems = []
+    if lost:
+        problems.append("forced break missing: " + names(lost))
+    if added:
+        problems.append("unexpected forced break: " + names(added))
+    return problems
+
+
+def field_names(fields):
+    """How many fields carry each name (the `{{n}}` index dropped)."""
+    return collections.Counter(key[:key.rfind("{{")] for key in fields)
 
 
 # --- commands --------------------------------------------------------------
@@ -426,7 +544,7 @@ def cmd_probe(args):
               f"Use the Hangul-free scripts: {HANGUL_FREE}")
         return 0
     if args.launch:
-        with hwp_session(args.visible, args.timeout) as hwp:
+        with hwp_session(args.visible, session_timeout(args)) as hwp:
             print(f"Hangul version: {hwp.hwp.Version}")
         print("COM: available (launch, security module, and quit succeeded)")
     else:
@@ -434,11 +552,17 @@ def cmd_probe(args):
     return 0
 
 
+def existing(path):
+    path = Path(path).resolve()
+    if not path.is_file():
+        raise ComError(f"file not found: {path}")
+    return path
+
+
 def cmd_info(args):
-    src = Path(args.file).resolve()
-    if not src.is_file():
-        raise ComError(f"source not found: {src}")
-    with workspace() as run_dir, hwp_session(args.visible, args.timeout) as hwp:
+    src = existing(args.file)
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, src)) as hwp:
         state = snapshot(hwp, src, run_dir / "info.hwpx", fields=True)
     print(f"file: {src}")
     print(f"pages: {state['pages'] if state['pages'] is not None else 'unknown'}")
@@ -455,14 +579,82 @@ def cmd_info(args):
         print(f"field {name} = {value!r}")
     if not state["fields"]:
         print("fields: none")
+    if args.breaks:
+        print("\n".join(chk.break_lines(chk.forced_breaks(state["roots"])))
+              or "forced breaks: none")
+    if args.find:
+        print("\n".join(chk.find_lines(state["roots"], args.find)[0]))
+    if args.structure:
+        print("\n".join(chk.structure_lines(state["roots"])))
     return 0
+
+
+def few_characters(rows):
+    median, sparse = sparse_pages(rows)
+    return [f"page {index + 1} has few characters ({rows[index]['chars']}; the median "
+            f"page has {median}); it starts {rows[index]['first'][:30]!r}"
+            for index in sparse]
+
+
+def cmd_pages(args):
+    src = existing(args.file)
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, src)) as hwp:
+        state = snapshot(hwp, src, run_dir / "pages.hwpx", pages=True)
+    print(f"file: {src}")
+    print(f"pages: {state['pages'] if state['pages'] is not None else 'unknown'}")
+    for index, row in enumerate(state["page_rows"]):
+        print(f"page {index + 1}: {row['chars']} chars | {row['first'][:60]}")
+    for line in few_characters(state["page_rows"]):
+        print("NOTE:", line)
+    print("\n".join(chk.break_lines(chk.forced_breaks(state["roots"])))
+          or "forced breaks: none")
+    return 0
+
+
+def cmd_layout_diff(args):
+    old, new = existing(args.before), existing(args.after)
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, old, new)) as hwp:
+        before = snapshot(hwp, old, run_dir / "before.hwpx", pages=True)
+        after = snapshot(hwp, new, run_dir / "after.hwpx", pages=True)
+
+    def listing(title, lines):
+        if not lines:
+            print(f"{title}: same")
+            return
+        print(f"{title}: {len(lines)} change(s)")
+        shown = lines if not args.limit else lines[:args.limit]
+        for line in shown:
+            print("  " + line)
+        if len(shown) < len(lines):
+            print(f"  ... {len(lines) - len(shown)} more (--limit 0 shows all)")
+
+    same_pages = before["pages"] == after["pages"]
+    print(f"pages: {before['pages']}" + (" (same)" if same_pages else f" -> {after['pages']}"))
+    text = chk.diff_lines(before["roots"], after["roots"])
+    breaks = chk.break_diff_lines(before["roots"], after["roots"])
+    rows_a, rows_b = before["page_rows"], after["page_rows"]
+    first = lambda rows, index: (repr(rows[index]["first"][:50]) if index < len(rows)
+                                 else "(no such page)")
+    starts = [f"page {index + 1}: {first(rows_a, index)} -> {first(rows_b, index)}"
+              for index in range(max(len(rows_a), len(rows_b)))
+              if first(rows_a, index) != first(rows_b, index)]
+    listing("text", text)
+    listing("forced breaks", breaks)
+    listing("page starts", starts)
+    for name, rows in ((old.name, rows_a), (new.name, rows_b)):
+        for line in few_characters(rows):
+            print(f"NOTE: {name}: {line}")
+    return 0 if same_pages and not (text or breaks or starts) else 1
 
 
 def cmd_convert(args):
     src, out, candidate = resolve_paths(args)
     fmt = FORMATS[out.suffix.lower()]
     problems, notes = [], []
-    with workspace() as run_dir, hwp_session(args.visible, args.timeout) as hwp:
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, src)) as hwp:
         if fmt == "PDF":
             open_document(hwp, src, edit=False)
             pages = page_count(hwp)
@@ -481,6 +673,7 @@ def cmd_convert(args):
         problems += chk.compare_tables(before["tables"], after["tables"])
         if before["text"] != after["text"]:
             problems.append("text changed: " + first_difference(before["text"], after["text"]))
+        problems += break_problems(before["breaks"], after["breaks"])
         if fmt == "HWPX":
             problems += chk.check_manifest(str(candidate))
         notes = page_note(before["pages"], after["pages"])
@@ -490,35 +683,92 @@ def cmd_convert(args):
     return publish(candidate, out, problems, summary, notes)
 
 
+def read_pairs(path):
+    """[(OLD, NEW)] from a UTF-8 file with one OLD<TAB>NEW per line."""
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            lines = fh.read().split("\n")
+    except OSError as exc:
+        raise ComError(f"cannot read {path}: {exc}")
+    except UnicodeDecodeError:
+        raise ComError(f"{path} is not UTF-8; save it as UTF-8 and rerun")
+    pairs = []
+    for number, line in enumerate(lines, 1):
+        line = line.rstrip("\r")
+        if not line.strip():
+            continue
+        columns = line.split("\t")
+        if len(columns) != 2 or not columns[0]:
+            raise ComError(f"{path} line {number}: expected OLD<TAB>NEW, got {line!r}")
+        pairs.append((columns[0], columns[1]))
+    if not pairs:
+        raise ComError(f"{path} holds no OLD<TAB>NEW lines")
+    return pairs
+
+
 def cmd_replace(args):
+    positional = any(getattr(args, name) is not None
+                     for name in ("cell", "anchor", "nth", "after"))
+    if args.pairs:
+        if args.old is not None or positional or args.move:
+            raise ComError("--pairs takes the place of OLD NEW and of the position options")
+        pairs = read_pairs(args.pairs)
+    elif args.old is None or args.new is None:
+        raise ComError("give OLD and NEW, or --pairs FILE")
+    elif not args.old:
+        raise ComError("OLD text must not be empty")
+    elif positional or args.move:
+        return cmd_xml(args)
+    else:
+        pairs = [(args.old, args.new)]
     src, out, candidate = resolve_paths(args, "_edited")
     if out.suffix.lower() == ".pdf":
         raise ComError("replace writes .hwp or .hwpx; convert the result to PDF afterwards")
-    if not args.old:
-        raise ComError("OLD text must not be empty")
-    with workspace() as run_dir, hwp_session(args.visible, args.timeout) as hwp:
+
+    def apply(text):
+        for old, new in done:
+            text = text.replace(old, new)
+        return text
+
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, src)) as hwp:
         before = snapshot(hwp, src, run_dir / "before.hwpx", fields=True)
-        count = before["text"].count(args.old)
-        if count == 0:
-            raise ComError(f"{args.old!r} not found in {src.name}")
+        done, counts, missing, text = [], [], [], before["text"]
+        for old, new in pairs:
+            count = text.count(old)
+            if count:
+                done.append((old, new))
+                counts.append(count)
+                text = text.replace(old, new)
+            else:
+                missing.append(old)
+        if missing and not (args.skip_missing and done):
+            listed = ", ".join(repr(old) for old in missing)
+            if not args.pairs:
+                raise ComError(f"{listed} not found in {src.name}")
+            if not done:
+                raise ComError(f"none of the {len(pairs)} pair(s) occurs in {src.name}")
+            raise ComError(f"not found in {src.name} ({len(missing)} of {len(pairs)} "
+                           f"pair(s)): {listed}. Nothing was written; correct the list, "
+                           "or add --skip-missing to apply the rest")
         open_document(hwp, src)
-        replace_all(hwp, args.old, args.new)
+        for old, new in done:
+            replace_all(hwp, old, new)
         export(hwp, candidate, FORMATS[out.suffix.lower()])
         after = snapshot(hwp, candidate, run_dir / "after.hwpx", fields=True)
     expected_tables = copy.deepcopy(before["tables"])
     for spec in expected_tables:
         for cell in spec["cells"]:
-            cell["text"] = cell["text"].replace(args.old, args.new)
+            cell["text"] = apply(cell["text"])
     problems = chk.compare_tables(expected_tables, after["tables"])
-    expected_text = before["text"].replace(args.old, args.new)
-    if after["text"] != expected_text:
+    if after["text"] != text:
         problems.append("text is not the expected replacement: "
-                        + first_difference(expected_text, after["text"]))
+                        + first_difference(text, after["text"]))
+    problems += break_problems(before["breaks"], after["breaks"])
     # AllReplace writes the guide text of empty click-here fields into the file.
     # The text comparison ignores guide text, so confirm with Hangul's own
     # field values that every field holds what it should (empty ones still empty).
-    expected_fields = {key: value.replace(args.old, args.new)
-                       for key, value in before["fields"].items()}
+    expected_fields = {key: apply(value) for key, value in before["fields"].items()}
     if after["fields"] != expected_fields:
         changed = [key for key in expected_fields
                    if after["fields"].get(key) != expected_fields[key]]
@@ -526,14 +776,72 @@ def cmd_replace(args):
             f"{key}: expected {expected_fields[key]!r}, got {after['fields'].get(key)!r}"
             for key in changed) if changed else
             f"field list changed: {list(expected_fields)} -> {list(after['fields'])}")
-    summary = f"replace {args.old!r} -> {args.new!r} ({count} occurrence(s))"
+    notes = page_note(before["pages"], after["pages"])
+    if args.pairs:
+        if not problems:
+            for (old, new), count in zip(done, counts):
+                print(f"{count} x {old!r} -> {new!r}")
+        if missing:
+            notes.insert(0, f"skipped {len(missing)} pair(s) not found: "
+                         + ", ".join(repr(old) for old in missing))
+        summary = f"replace {len(done)} pair(s), {sum(counts)} occurrence(s)"
+    else:
+        summary = f"replace {args.old!r} -> {args.new!r} ({counts[0]} occurrence(s))"
+    return publish(candidate, out, problems, summary, notes)
+
+
+def cmd_xml(args):
+    """Edit Hangul's HWPX export with hwpx_edit.py; Hangul saves and rereads it."""
+    src, out, candidate = resolve_paths(args, "_edited")
+    if out.suffix.lower() == ".pdf":
+        raise ComError(f"{args.cmd} writes .hwp or .hwpx; convert the result to PDF afterwards")
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, src)) as hwp:
+        before = snapshot(hwp, src, run_dir / "before.hwpx", fields=True)
+        edited, log = run_dir / "edited.hwpx", io.StringIO()
+        job = copy.copy(args)
+        job.file, job.out, job.in_place = str(run_dir / "before.hwpx"), str(edited), False
+        try:
+            with contextlib.redirect_stdout(log):
+                code = hwpx_edit.run(job)
+        except hwpx_edit.EditError as exc:
+            raise ComError(f"{exc} (paragraph numbers, cells, and occurrences as "
+                           f"`hwp_com.py info {src.name} --structure` shows them)")
+        lines = log.getvalue().strip().splitlines()
+        if code or not edited.is_file():
+            # A failed check of the XML edit, or nothing to change.
+            print("\n".join(line for line in lines if not line.startswith("FAIL ")))
+            if code:
+                print(f"FAIL verification of the XML edit; {out} left untouched")
+            return code
+        expected = read_package(edited)
+        open_document(hwp, edited)
+        export(hwp, candidate, FORMATS[out.suffix.lower()])
+        after = snapshot(hwp, candidate, run_dir / "after.hwpx", fields=True)
+    # The saved file, as Hangul reads it back, must hold exactly the edit.
+    problems = chk.compare_tables(expected["tables"], after["tables"])
+    if expected["text"] != after["text"]:
+        problems.append("text differs from the edit: "
+                        + first_difference(expected["text"], after["text"]))
+    problems += break_problems(expected["breaks"], after["breaks"])
+    if args.cmd == "width" and args.table < len(after["tables"]):
+        want, got = (state["tables"][args.table]["width"] for state in (expected, after))
+        if abs(want - got) > hwpx_edit.WIDTH_TOL:
+            problems.append(f"table {args.table} width: expected {want} HU, got {got} HU")
+    had, have = field_names(before["fields"]), field_names(after["fields"])
+    if have - had or (had - have and args.cmd != "delete-range"):
+        problems.append(f"field list changed: {list(before['fields'])} "
+                        f"-> {list(after['fields'])}")
+    summary = next(line for line in lines if line.startswith("OK "))
+    summary = summary[3:].split("; verified; saved ")[0]
+    notes = [line[6:] for line in lines if line.startswith("NOTE: ")]
+    notes.append("the edit was made in an HWPX copy exported by Hangul, which Hangul "
+                 f"then reopened and saved as {out.suffix.lower()}")
     return publish(candidate, out, problems, summary,
-                   page_note(before["pages"], after["pages"]))
+                   notes + page_note(before["pages"], after["pages"]))
 
 
 def cmd_fill(args):
-    import hwpx_edit
-
     src, out, candidate = resolve_paths(args, "_edited")
     if out.suffix.lower() == ".pdf":
         raise ComError("fill writes .hwp or .hwpx; convert the result to PDF afterwards")
@@ -547,7 +855,8 @@ def cmd_fill(args):
             raise ComError(f"expected NAME=VALUE, got {item!r}")
         pairs.append((name, value, item))
     notes, problems = [], []
-    with workspace() as run_dir, hwp_session(args.visible, args.timeout) as hwp:
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, src)) as hwp:
         before = snapshot(hwp, src, run_dir / "before.hwpx", fields=True)
         field_targets, labels = {}, []
         for name, value, item in pairs:
@@ -623,6 +932,7 @@ def cmd_fill(args):
             if got != target["text"]:
                 problems.append(f"table {target['table']} cell ({target['row']},"
                                 f"{target['col']}): expected {target['text']!r}, got {got!r}")
+    problems += break_problems(before["breaks"], after["breaks"])
     filled = [f"{key}={value!r}" for key, value in field_targets.items()]
     filled += [f"table {t['table']} cell ({t['row']},{t['col']})"
                + (f" [{t['label']}]" if t["label"] else "") + f"={t['value']!r}"
@@ -649,19 +959,25 @@ def build_sample(hwp, path):
 
 
 def cmd_selftest(args):
-    import hwpx_edit
-
     work = Path(tempfile.mkdtemp(prefix="hwp-control-selftest-"))
-    flags = ["--timeout", str(args.timeout)] + (["--visible"] if args.visible else [])
+    flags = ([] if args.timeout is None else ["--timeout", str(args.timeout)]) \
+        + (["--visible"] if args.visible else [])
     results = []
 
-    def step(label, run, argv, check=None):
+    def step(label, run, argv, check=None, expect=0):
+        argv = [str(item) for item in argv]
         print(f"--- {label}: {' '.join(argv)}", flush=True)
-        code = run(argv)
-        ok = code == 0
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            code = run(argv)
+        output = captured.getvalue()
+        print(output, end="")
+        ok = code == expect
         if ok and check:
             try:
-                ok = bool(check())
+                ok = bool(check(output))
+                if not ok:
+                    print("check failed: the output or result is not what the step expects")
             except Exception as exc:
                 print(f"check failed: {type(exc).__name__}: {exc}")
                 ok = False
@@ -673,47 +989,77 @@ def cmd_selftest(args):
     sample, as_hwpx = work / "sample.hwp", work / "sample.hwpx"
     print(f"--- build sample: {sample}", flush=True)
     try:
-        with hwp_session(args.visible, args.timeout) as hwp:
+        with hwp_session(args.visible, session_timeout(args)) as hwp:
             print(f"Hangul version: {hwp.hwp.Version}")
             build_sample(hwp, sample)
     except Exception:
         with contextlib.suppress(OSError):
             work.rmdir()
         raise
-    step("info", com, ["info", str(sample)])
-    have_hwpx = step("convert hwp->hwpx", com, ["convert", str(sample), "--out", str(as_hwpx)])
-    step("convert hwp->pdf", com, ["convert", str(sample), "--out", str(work / "sample.pdf")])
-    step("replace (hwp)", com, ["replace", str(sample), "Draft", "Final"])
-    step("fill (hwp)", com, ["fill", str(sample), "name=홍길동", "--out", str(work / "filled.hwp")])
+    step("info", com, ["info", sample])
+    have_hwpx = step("convert hwp->hwpx", com, ["convert", sample, "--out", as_hwpx])
+    step("convert hwp->pdf", com, ["convert", sample, "--out", work / "sample.pdf"])
+    step("replace (hwp)", com, ["replace", sample, "Draft", "Final"])
+    step("fill (hwp)", com, ["fill", sample, "name=홍길동", "--out", work / "filled.hwp"])
     step("fill cells by label and address (hwp)", com,
-         ["fill", str(sample), "Draft=홍길동", "--below", "Draft=총무팀",
-          "--cell", "0:1:1=2026", "--out", str(work / "cells.hwp")])
+         ["fill", sample, "Draft=홍길동", "--below", "Draft=총무팀",
+          "--cell", "0:1:1=2026", "--out", work / "cells.hwp"])
     step("fill cell + field together (hwp)", com,
-         ["fill", str(sample), "Draft=홍길동", "name=김철수", "--out", str(work / "mixed.hwp")])
+         ["fill", sample, "Draft=홍길동", "name=김철수", "--out", work / "mixed.hwp"])
     if have_hwpx:
         text = chk.document_text(str(as_hwpx))
         tables = chk.table_specs(str(as_hwpx))
         print(f"sample.hwpx: {text.count('Draft')} x 'Draft', {len(tables)} table(s), "
               f"table 0 width {tables[0]['width'] if tables else 'n/a'} HU")
-        step("replace (hwpx)", com, ["replace", str(as_hwpx), "Draft", "Final",
-                                     "--out", str(work / "replaced.hwpx")],
-             lambda: "Draft" not in chk.document_text(str(work / "replaced.hwpx")))
+        step("replace (hwpx)", com, ["replace", as_hwpx, "Draft", "Final",
+                                     "--out", work / "replaced.hwpx"],
+             lambda out: "Draft" not in chk.document_text(str(work / "replaced.hwpx")))
         narrow, cell = work / "narrow.hwpx", work / "cell.hwpx"
         if step("hwpx_edit width (no Hangul)", hwpx_edit.main,
-                ["width", str(as_hwpx), "--table", "0", "--mm", "100", "--out", str(narrow)]):
+                ["width", as_hwpx, "--table", "0", "--mm", "100", "--out", narrow]):
             step("Hangul reopens the width edit", com,
-                 ["convert", str(narrow), "--out", str(work / "narrow.hwp")])
+                 ["convert", narrow, "--out", work / "narrow.hwp"])
         if step("hwpx_edit replace --cell (no Hangul)", hwpx_edit.main,
-                ["replace", str(as_hwpx), "--cell", "0:0:0", "Draft", "Final",
-                 "--out", str(cell)]):
+                ["replace", as_hwpx, "--cell", "0:0:0", "Draft", "Final", "--out", cell]):
             step("Hangul reopens the cell edit", com,
-                 ["convert", str(cell), "--out", str(work / "cell.hwp")])
+                 ["convert", cell, "--out", work / "cell.hwp"])
         labeled = work / "labeled.hwpx"
         if step("hwpx_edit fill (no Hangul)", hwpx_edit.main,
-                ["fill", str(as_hwpx), "Draft=홍길동", "--cell", "0:1:1=총무팀",
-                 "--out", str(labeled)]):
+                ["fill", as_hwpx, "Draft=홍길동", "--cell", "0:1:1=총무팀",
+                 "--out", labeled]):
             step("Hangul reopens the filled cells", com,
-                 ["convert", str(labeled), "--out", str(work / "labeled.hwp")])
+                 ["convert", labeled, "--out", work / "labeled.hwp"])
+    step("info --structure --breaks --find (hwp)", com,
+         ["info", sample, "--structure", "--breaks", "--find", "Draft"],
+         lambda out: "0: [@" in out and "table 0 (0,0)] Draft" in out)
+    pairs = work / "pairs.tsv"
+    pairs.write_text("Draft\tFinal\n가나다\t라마바\n", encoding="utf-8")
+    step("replace --pairs (hwp)", com,
+         ["replace", sample, "--pairs", pairs, "--out", work / "pairs.hwp"],
+         lambda out: "2 x 'Draft' -> 'Final'" in out and "1 x '가나다' -> '라마바'" in out)
+    step("replace --nth (hwp)", com,
+         ["replace", sample, "Draft", "Final", "--nth", "1", "--out", work / "nth.hwp"],
+         lambda out: "occurrence 1" in out)
+    step("replace --anchor (hwp)", com,
+         ["replace", sample, "Draft", "Final", "--anchor", "Draft",
+          "--out", work / "anchor.hwp"])
+    step("width (hwp)", com,
+         ["width", sample, "--table", "0", "--mm", "100", "--out", work / "width.hwp"])
+    added = work / "added.hwp"
+    if step("insert-after (hwp)", com, ["insert-after", sample, "@0", "새 문단", "--out", added]):
+        step("join (hwp)", com, ["join", added, "@0", "--sep", " ", "--out", work / "joined.hwp"])
+        step("page-break --on --in-place (hwp)", com,
+             ["page-break", added, "새 문단", "--on", "--in-place"])
+        step("pages (hwp)", com, ["pages", added],
+             lambda out: "pages: 2" in out
+             and "새 문단" in out.split("page 2:")[1].splitlines()[0])
+        step("layout-diff (hwp)", com, ["layout-diff", sample, added],
+             lambda out: "pages: 1 -> 2" in out and "+ page break before" in out, expect=1)
+        moved = work / "moved.hwp"
+        if step("move-range (hwp)", com,
+                ["move-range", added, "새 문단", "--after", "@2", "--out", moved]):
+            step("delete-range (hwp)", com,
+                 ["delete-range", moved, "새 문단", "--out", work / "deleted.hwp"])
     passed = sum(ok for _, ok in results)
     failed = [label for label, ok in results if not ok]
     if failed or args.keep:
@@ -733,26 +1079,54 @@ def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--visible", action="store_true",
                         help="show the Hangul window (to see a blocking dialog)")
-    common.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
-                        help="seconds before a hidden Hangul is treated as hung "
-                             f"(default {DEFAULT_TIMEOUT}; 0 = wait forever)")
+    common.add_argument("--timeout", type=int,
+                        help="seconds before a hidden Hangul is treated as hung (default "
+                             f"{DEFAULT_TIMEOUT} plus {TIMEOUT_PER_MB} per MB of the "
+                             "files; 0 = wait forever)")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    def output(cmd):
+        cmd.add_argument("--out")
+        cmd.add_argument("--in-place", action="store_true",
+                         help="overwrite FILE itself (working copies only)")
+
     cmd = sub.add_parser("probe", parents=[common], help="report whether COM is usable")
     cmd.add_argument("--launch", action="store_true", help="also start Hangul once")
     cmd.set_defaults(func=cmd_probe)
     cmd = sub.add_parser("info", parents=[common], help="pages, tables, field values")
     cmd.add_argument("file")
     cmd.add_argument("--cells", action="store_true", help="also list every table cell's text")
+    cmd.add_argument("--structure", action="store_true",
+                     help="also list every paragraph with its location")
+    cmd.add_argument("--breaks", action="store_true", help="also list forced page breaks")
+    cmd.add_argument("--find", metavar="TEXT", help="also number the occurrences of TEXT")
     cmd.set_defaults(func=cmd_info)
+    cmd = sub.add_parser("pages", parents=[common],
+                         help="first line and character count of every page")
+    cmd.add_argument("file")
+    cmd.set_defaults(func=cmd_pages)
+    cmd = sub.add_parser("layout-diff", parents=[common],
+                         help="compare pages, text, and forced breaks of two files")
+    cmd.add_argument("before")
+    cmd.add_argument("after")
+    cmd.add_argument("--limit", type=int, default=40,
+                     help="lines shown per list (default 40; 0 = all)")
+    cmd.set_defaults(func=cmd_layout_diff)
     cmd = sub.add_parser("convert", parents=[common], help="HWP <-> HWPX, or to PDF")
     cmd.add_argument("file")
     cmd.add_argument("--out", required=True)
     cmd.set_defaults(func=cmd_convert)
-    cmd = sub.add_parser("replace", parents=[common], help="replace text in the whole document")
+    cmd = sub.add_parser("replace", parents=[common],
+                         help="replace text: everywhere, from a list, or at one place")
     cmd.add_argument("file")
-    cmd.add_argument("old")
-    cmd.add_argument("new")
-    cmd.add_argument("--out")
+    cmd.add_argument("old", nargs="?")
+    cmd.add_argument("new", nargs="?")
+    cmd.add_argument("--pairs", metavar="FILE",
+                     help="UTF-8 file with one OLD<TAB>NEW per line, applied in order")
+    cmd.add_argument("--skip-missing", action="store_true",
+                     help="with --pairs: apply the rest when some OLD is not found")
+    hwpx_edit.add_replace_selectors(cmd)
+    output(cmd)
     cmd.set_defaults(func=cmd_replace)
     cmd = sub.add_parser("fill", parents=[common],
                          help="fill fields, or empty table cells by label or address")
@@ -763,8 +1137,11 @@ def main(argv=None):
                      help="fill the cell below the label cell (repeatable)")
     cmd.add_argument("--cell", action="append", default=[], metavar="TABLE:ROW:COL=VALUE",
                      help="fill a cell by address (repeatable)")
-    cmd.add_argument("--out")
+    output(cmd)
     cmd.set_defaults(func=cmd_fill)
+    hwpx_edit.add_commands(sub, [common], only=XML_COMMANDS)
+    for name in XML_COMMANDS:
+        sub.choices[name].set_defaults(func=cmd_xml)
     cmd = sub.add_parser("selftest", parents=[common],
                          help="build a sample document and run every command on it")
     cmd.add_argument("--keep", action="store_true", help="keep the test files")

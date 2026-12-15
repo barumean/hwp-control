@@ -36,6 +36,8 @@ Register all four before writing, or ElementTree emits `ns0`/`ns1` prefixes. Han
 
 - The first run of `section0.xml` carries `secPr` + `colPr` (page/section properties) — never drop it.
 - An empty paragraph is `<hp:t/>`; keep the element.
+- A forced page break (Ctrl+Enter) is `pageBreak="1"` on the `hp:p` that starts the new page, a forced column break `columnBreak="1"`. They belong to that paragraph: moving or deleting the paragraph moves or deletes the break. This is not the paragraph-shape option (`hh:paraPr` … `pageBreakBefore`).
+- Deleting, moving, inserting, or joining body paragraphs: never touch the section's first paragraph (it carries `secPr`), never separate an `hp:fieldBegin` from its `hp:fieldEnd`, move a paragraph as a whole element (tables and pictures anchored in it come along), and strip `hp:linesegarray` from the whole section afterwards because every following line moves. `scripts/hwpx_edit.py delete-range | move-range | insert-after | join | page-break` implement this with verification; use them rather than hand-editing.
 - Preserve `rowCnt`/`colCnt`, `cellSpan`, `cellMargin`; keep column/cell width sums consistent with the table width.
 
 ## Mixed content in hp:t — the critical rule
@@ -81,7 +83,7 @@ with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
 
 - Structure: ZIP opens, every XML part parses, `mimetype` first and stored, manifest covers all parts. `scripts/hwpx_check.py manifest FILE.hwpx` checks this plus spine idref → manifest href → ZIP existence.
 - Section order: iterate sections by numeric suffix (`section2` before `section10`), or follow the spine. A lexicographic sort misorders `section10`; `scripts/hwpx_check.py sections FILE.hwpx` prints the correct order.
-- Text equality: extracted body text differs from the original only in the intended places; for replacements, matching text outside the target location must be unchanged. Preserve tabs and line breaks (`scripts/hwpx_check.py text` maps `hp:tab`→`\t`, `hp:lineBreak`→`\n`).
+- Text equality: extracted body text differs from the original only in the intended places; for replacements, matching text outside the target location must be unchanged. Preserve tabs and line breaks (`scripts/hwpx_check.py text` maps `hp:tab`→`\t`, `hp:lineBreak`→`\n`). `scripts/hwpx_check.py diff BEFORE.hwpx AFTER.hwpx` lists every added or removed paragraph with its location, and every forced page break that appeared or disappeared.
 - Table geometry: for formatting edits, compare per-cell address, `cellSpan`, and text before/after with `scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx`; it flags text moving between cells.
 - Page drift: compare per-paragraph/per-cell character counts against budgets; large growth risks repagination.
 - Content residue: required keywords present, forbidden leftovers absent.

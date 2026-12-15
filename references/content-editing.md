@@ -137,6 +137,20 @@ found = hwp.HAction.Execute("RepeatFind", pset.HSet)
 - `RepeatFind` finds the next occurrence; repeat it to reach the n-th match. `Direction` 0 = forward.
 - Replace: `GetDefault("AllReplace", ...)`, set `FindString` / `ReplaceString`, execute. **`AllReplace` returns False even on success** — treat "no exception" as success.
 - Run `MoveDocBegin` first for deterministic searches.
+- `AllReplace` covers the whole document: body, table cells, captions, header and footer.
+- To change one occurrence only, or one table cell, do not count `RepeatFind` hits by hand: `scripts/hwp_com.py replace FILE OLD NEW --nth N | --after TEXT | --cell T:R:C | --anchor CELLTEXT --move DIR` does it on the HWPX export and verifies the result (`info FILE --find OLD` numbers the occurrences). For many replacements use `replace FILE --pairs FILE.tsv`: one Hangul session, one verification.
+- Field report (Hangul 9.6.1): `RepeatFind` from the document start visits occurrences in the order `scripts/hwp_text.py` prints the text. With a forced line break selected, `get_selected_text()` returns an empty string.
+
+## Moving and deleting paragraphs
+
+Prefer `scripts/hwp_com.py delete-range | move-range | insert-after | join | page-break` (SKILL.md, fast path). They edit the HWPX export, where a paragraph and everything attached to it move as one element, and verify the saved result.
+
+Selecting paragraphs and running `Cut`/`Paste` through the caret has two hazards seen in field use (Hangul 9.6.1):
+
+- A forced page break (Ctrl+Enter) can end up on a different paragraph than before. It is a paragraph attribute, so `ParagraphShape.PagebreakBefore` reads 0 and does not reveal it; list forced breaks with `hwp_com.py info FILE --breaks` before and after. To remove one through the caret, go to the very start of the paragraph that carries it and run `DeleteBack`; `hwp_com.py page-break FILE PARAGRAPH --off` does the same on the file.
+- The paragraph settings of the pasted block's last paragraph are applied to the paragraph at the paste position. Check the paragraph after the pasted block.
+
+After any such edit compare page starts: `hwp_com.py layout-diff BEFORE AFTER`.
 
 ## Cell navigation and editing
 
