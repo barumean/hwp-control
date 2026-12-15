@@ -5,7 +5,7 @@
 - **하이브리드 접근**: Windows COM 자동화(한글 엔진 직접 제어) + 한글 없이 HWPX XML 직접 편집
 - **자체 완결형**: 폴더 하나만 복사하면 어느 머신·어느 작업 디렉터리에서든 동작 (외부 저장소 의존 없음)
 - **검증 우선**: 모든 편집은 저장본을 다시 열어 확인하기 전까지 성공으로 간주하지 않음
-- **번들 스크립트**: 셀별 텍스트/병합 형상 비교, 숫자 섹션 순서, manifest/spine 검증, HWP 바이너리 텍스트 추출, 셀 치환·빈 칸 채우기·표 너비 단발성 편집(검증 내장), 한글(COM) 실행으로 형식 변환·전체 치환·양식 채우기(검증 내장)
+- **번들 스크립트**: 위치가 붙은 텍스트 추출(표 칸·캡션·머리말 구분, 강제 줄바꿈·쪽 나눔 표시), 셀별 텍스트/병합 형상 비교, 한 칸·한 군데 치환, 빈 칸 채우기, 표 너비, 문단 지우기·옮기기·넣기·합치기(검증 내장), 한글(COM) 실행으로 형식 변환·전체 치환·여러 건 일괄 치환·양식 채우기·쪽 배치 비교(검증 내장)
 
 ## 요구 사항
 
@@ -17,14 +17,26 @@
 
 실측 검증 환경: Hancom Office NEO 9.6.1 / pyhwpx 1.7.2. 다른 버전에서는 `hasattr`로 API 존재를 먼저 확인하고 저장 결과 검증으로 판정하세요. 버전별 호환성은 [SKILL.md](SKILL.md)의 Version compatibility 참고.
 
-`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 14단계를 모두 통과했습니다. 한글 실행·보안 모듈 등록·종료, `info`, `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP), `replace`(HWP·HWPX), `fill`(누름틀, 이름·주소로 빈 칸, 누름틀과 빈 칸 함께), 그리고 `hwpx_edit.py`로 고친 파일(셀 치환, 표 너비, 빈 칸 채우기)을 한글이 다시 여는 것까지입니다. 샘플은 작게 만든 문서라서 실제 양식에서는 다루지 못한 경우가 나올 수 있습니다. 처음 쓰는 컴퓨터나 다른 한글 버전에서는 아래 두 명령으로 먼저 확인하세요.
+`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 26단계를 모두 통과했습니다. 확인한 것은 다음과 같습니다.
+
+- 한글 실행·보안 모듈 등록·종료, `info`(`--structure`·`--breaks`·`--find` 포함)
+- `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP)
+- `replace`: 문서 전체(HWP·HWPX), 여러 건 일괄(`--pairs`), 한 군데(`--nth`), 칸 지정(`--anchor`)
+- `fill`: 누름틀, 이름·주소로 빈 칸, 누름틀과 빈 칸 함께
+- `.hwp`에서 `width`, `insert-after`, `join`, `page-break`(`--in-place`), `move-range`, `delete-range`
+- `pages`, `layout-diff`
+- `hwpx_edit.py`로 고친 파일(셀 치환, 표 너비, 빈 칸 채우기)을 한글이 다시 여는 것
+
+샘플은 작게 만든 문서(문단 하나, 2×2 표, 누름틀 하나)라서 실제 문서에서는 다루지 못한 경우가 나올 수 있습니다. `--skip-missing`, `join --line-breaks`, `page-break --off`, 구역이 여러 개이거나 머리말·캡션이 있는 문서, 큰 파일은 실제 한글에서 아직 확인하지 않았습니다. 실제 문서를 고친 뒤에는 결과 파일을 한글에서 열어 모양을 확인하세요.
+
+처음 쓰는 컴퓨터나 다른 한글 버전에서는 아래 두 명령으로 먼저 확인하세요.
 
 ```
 python scripts/hwp_com.py probe --launch    # 한글 실행·보안 모듈 등록·종료
 python scripts/hwp_com.py selftest          # 샘플 문서를 만들어 모든 명령을 실행, 단계별 PASS/FAIL 출력
 ```
 
-`selftest`는 임시 폴더에 샘플 문서(문단, 2×2 표, 누름틀)를 만들고 변환·치환·누름틀 채우기·빈 칸 채우기와 한글 없는 HWPX 편집 결과를 한글이 다시 여는지까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
+`selftest`는 임시 폴더에 샘플 문서(문단, 2×2 표, 누름틀)를 만들고 변환·치환·누름틀 채우기·빈 칸 채우기, 한글 없는 HWPX 편집 결과를 한글이 다시 여는지, 일괄 치환·한 군데 치환·문단 명령·쪽 배치 비교까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
 
 ## 사용법
 
@@ -45,6 +57,8 @@ python scripts/hwp_com.py selftest          # 샘플 문서를 만들어 모든 
 | "이 문서 표 좀 고쳐줘" | "`보고서.hwpx`의 첫 번째 표 너비를 150mm로 맞춰줘. 셀 내용과 병합은 그대로여야 해" |
 | "Draft를 Final로 바꿔줘" | "`보고서.hwpx` 첫 번째 표의 '검토 상태' 옆 칸에 있는 Draft만 Final로 바꿔줘. 본문의 Draft는 건드리지 마" |
 | "신청서 채워줘" | "`신청서.hwp`에서 '성명' 오른쪽 칸에 홍길동, '소속' 오른쪽 칸에 총무팀을 넣고 `신청서_작성.hwp`로 저장해줘" |
+| "(단위 : %)를 (단위 : 일)로 바꿔줘" | "`보고서.hwp`에서 '카. 현상일수' 다음에 처음 나오는 (단위 : %)만 (단위 : 일)로 바꿔줘" |
+| "기온 부분 지워줘" | "`보고서.hwp`에서 '가. 기온' 문단부터 '나. 강수량' 바로 앞까지 지워줘. 쪽수가 달라지면 알려줘" |
 
 결과는 항상 새 파일(기본 `<원본>_edited.<확장자>`)로 저장되고 원본은 바뀌지 않습니다.
 
@@ -68,6 +82,34 @@ table 1: Contents/section0.xml 1x1 width=9000HU (31.8mm) cells=1
 
 `text`는 문단마다 한 줄씩 출력합니다(표 셀의 문단 포함). 채우지 않은 누름틀의 안내문은 문서 내용이 아니므로 출력하지 않습니다. 표 번호는 0부터 세고, 표 안의 표는 별도 번호를 받습니다.
 
+**어디에 있는 글인지 함께 보기** (한글 불필요)
+
+> `보고서.hwpx`에서 "(단위 : %)"가 어디어디에 있는지, 강제로 쪽을 나눈 곳이 어디인지 알려줘
+
+```
+python scripts/hwpx_check.py text   보고서.hwpx --structure
+python scripts/hwpx_check.py find   보고서.hwpx "(단위 : %)"
+python scripts/hwpx_check.py breaks 보고서.hwpx
+python scripts/hwp_text.py 보고서.hwp --structure
+```
+
+```
+[@3] 기온 본문 (단위 : %) 첫째
+[@4 page-break] 나. 강수량
+[@5] 강수량 본문⏎둘째 줄 (단위 : %)
+[@6 caption table 0] 표 7. 지점별 값 (단위 : %)
+[@6 table 0 (1,0)] 궁평항
+[@6 table 0 (1,1)] 63,522
+```
+
+```
+0: [@3] '기온 본문 (단위 : %) 첫째'
+1: [@5] '강수량 본문\n둘째 줄 (단위 : %)'
+2: [@6 caption table 0] '표 . 지점별 값 (단위 : %)'
+```
+
+`--structure`는 문단 하나를 한 줄로 찍고 앞에 위치를 붙입니다. `@3`은 본문의 3번 문단(0부터), `table 0 (1,1)`은 0번 표의 2행 2열, 그 밖에 `caption`(캡션), `header`·`footer`(머리말·꼬리말), `footnote`·`endnote`(각주·미주), `textbox`(글상자)가 있습니다. 문단 안에서 줄만 바꾼 곳(Shift+Enter)은 `⏎`로, 강제로 쪽을 나눈 문단(Ctrl+Enter)은 `page-break`로 표시합니다. 위치 없이 `⏎` 표시만 필요하면 `--mark-breaks`를 씁니다. 한글 Windows의 기본 콘솔(cp949)에는 `⏎` 글자가 없어서 `\u23ce`로 찍힙니다. `python -X utf8 scripts/…`처럼 실행하면 UTF-8로 출력되어 `⏎`로 나옵니다. `find`가 매긴 번호는 아래 "한 군데만 바꾸기"의 `--nth`에 그대로 씁니다.
+
 **표의 한 칸만 고치기** (한글 불필요)
 
 > `보고서.hwpx` 첫 번째 표 2행 2열의 Draft를 Final로 바꿔줘. 다른 칸과 본문은 그대로 둬
@@ -81,6 +123,50 @@ OK replace table 0 cell (1,1): 'Draft' -> 'Final' (2 occurrence(s)); verified; s
 ```
 
 `--cell 표:행:열`은 모두 0부터 셉니다. 그 칸 안의 일치 항목을 모두 바꾸며, 글자 일부에만 서식이 걸려 단어가 나뉘어 저장된 경우도 찾습니다. 찾는 글자 사이에 탭·줄바꿈·누름틀 경계가 끼어 있으면 바꾸지 않고 오류(종료 코드 2)를 냅니다.
+
+칸 번호 대신 옆 칸의 글자로 가리킬 수도 있습니다. 아래는 내용이 `궁평항`인 칸의 오른쪽 칸에서 바꿉니다.
+
+```
+python scripts/hwpx_edit.py replace 보고서.hwpx 63,522 64,000 --anchor 궁평항 --move right
+```
+
+**같은 글자 중 한 군데만 바꾸기** (한글 불필요)
+
+> `보고서.hwpx`에서 '나. 강수량' 다음에 처음 나오는 "(단위 : %)"만 "(단위 : mm)"로 바꿔줘
+
+```
+python scripts/hwpx_edit.py replace 보고서.hwpx "(단위 : %)" "(단위 : mm)" --after "나. 강수량"
+python scripts/hwpx_edit.py replace 보고서.hwpx "(단위 : %)" "(단위 : mm)" --nth 1
+```
+
+```
+OK replace occurrence 1 of '(단위 : %)' -> '(단위 : mm)' at [@5]; verified; saved …/보고서_edited.hwpx
+```
+
+`--after 기준문구`는 기준 문구 뒤에 처음 나오는 것 하나를, `--nth N`은 `find`가 매긴 N번째(0부터) 하나를 바꿉니다. 기준 문구는 문서에 한 번만 나와야 합니다.
+
+**문단 지우기·옮기기·넣기·합치기** (한글 불필요)
+
+> `보고서.hwpx`에서 '가. 기온'부터 '나. 강수량' 앞까지 지워줘
+
+```
+python scripts/hwpx_edit.py delete-range 보고서.hwpx "가. 기온" "나. 강수량"
+python scripts/hwpx_edit.py move-range   보고서.hwpx "나. 강수량" "다. 기압" --before "가. 기온"
+python scripts/hwpx_edit.py insert-after 보고서.hwpx "다. 기압" "새로 넣는 문단"
+python scripts/hwpx_edit.py join         보고서.hwpx "강수량 본문" --line-breaks --sep " "
+python scripts/hwpx_edit.py page-break   보고서.hwpx "나. 강수량" --off
+```
+
+```
+NOTE: paragraph @4 '나. 강수량' carries a forced page break; the break moved with it
+OK move 3 paragraph(s) @4 '나. 강수량' .. @6 '' before @2 '가. 기온'; verified; saved …/보고서_edited.hwpx
+```
+
+- 문단은 `@번호`(`--structure`에 나온 번호)나 문단이 시작하는 글자로 가리킵니다. 글자로 가리킬 때는 그렇게 시작하는 문단이 하나뿐이어야 하고, 여럿이면 `글자{{번호}}`로 고릅니다.
+- `delete-range 시작 끝`은 시작 문단부터 끝 문단 **바로 앞**까지 지웁니다. 끝 문단까지 지우려면 `--inclusive`, 문단 하나만 지우려면 시작만 줍니다. `move-range`도 같은 방식으로 범위를 잡습니다.
+- `insert-after`는 기준 문단과 같은 모양의 문단을 그 뒤에 넣습니다. `join`은 다음 문단을 끌어와 합치고, `--line-breaks`를 붙이면 문단 안의 강제 줄바꿈(Shift+Enter)을 없앱니다.
+- 강제 쪽 나눔(Ctrl+Enter)은 새 쪽이 시작되는 문단에 붙어 있습니다. 그 문단을 옮기면 같이 가고 지우면 같이 없어지며, 그럴 때마다 `NOTE:` 줄로 알려줍니다. `page-break 문단 --on|--off`로 따로 넣거나 뺄 수 있습니다.
+- 표 안의 문단은 다루지 않습니다. 구역의 첫 문단(쪽 설정이 들어 있음)은 지우거나 옮길 수 없습니다.
 
 **표 너비 맞추기** (한글 불필요)
 
@@ -116,7 +202,64 @@ python scripts/hwp_com.py replace 보고서.hwp 2025년 2026년
 OK replace '2025년' -> '2026년' (6 occurrence(s)); verified; saved …/보고서_edited.hwp
 ```
 
-한글을 보이지 않게 따로 실행해 바꾼 뒤, 저장본을 다시 열어 바뀐 곳 외에는 글과 표 구조가 그대로인지 확인합니다. 쪽수가 달라지면 `NOTE:` 줄로 알려줍니다.
+한글을 보이지 않게 따로 실행해 바꾼 뒤, 저장본을 다시 열어 바뀐 곳 외에는 글과 표 구조가 그대로인지 확인합니다. 쪽수가 달라지면 `NOTE:` 줄로 알려줍니다. 본문뿐 아니라 표, 캡션, 머리말·꼬리말에 있는 것도 함께 바뀝니다.
+
+**여러 건을 한 번에 바꾸기** (Windows + 한글 필요)
+
+> `보고서.hwp`를 `고칠목록.tsv`대로 한 번에 고쳐줘
+
+```
+python scripts/hwp_com.py replace 보고서.hwp --pairs 고칠목록.tsv
+```
+
+```
+6 x '2025년' -> '2026년'
+1 x '총무과' -> '총무팀'
+OK replace 2 pair(s), 7 occurrence(s); verified; saved …/보고서_edited.hwp
+```
+
+`고칠목록.tsv`는 UTF-8로 저장한 글 파일이고, 한 줄에 `찾을 글자<Tab>바꿀 글자` 한 쌍을 씁니다. 위에서부터 차례로 적용하고, 한글은 한 번만 실행해 한 번만 검증합니다. 큰 문서는 열고 저장하는 데만 1~2분씩 걸리므로 여러 건이면 이 방식이 훨씬 빠릅니다. 목록에 문서에 없는 글자가 있으면 아무것도 저장하지 않고 어느 줄인지 알려줍니다. 없는 것은 건너뛰고 나머지만 적용하려면 `--skip-missing`을 붙입니다.
+
+**`.hwp`에서 한 군데만 바꾸기, 문단 지우기·옮기기** (Windows + 한글 필요)
+
+> `보고서.hwp`에서 '63,522' 왼쪽 칸의 "궁평"을 "궁평항"으로 바꾸고, '가. 기온'부터 '나. 강수량' 앞까지는 지워줘
+
+```
+python scripts/hwp_com.py info 보고서.hwp --structure --breaks
+python scripts/hwp_com.py replace 보고서.hwp 궁평 궁평항 --anchor 63,522 --move left --out 보고서_작업.hwp
+python scripts/hwp_com.py delete-range 보고서_작업.hwp "가. 기온" "나. 강수량" --in-place
+```
+
+위의 `hwpx_edit.py` 명령(`replace`의 `--cell`·`--anchor`·`--nth`·`--after`, `width`, `delete-range`, `move-range`, `insert-after`, `join`, `page-break`)은 `hwp_com.py`에서 같은 이름과 옵션으로 `.hwp`에도 씁니다. 한글이 HWPX 사본을 내보내고, 그 사본을 고친 뒤, 한글이 다시 열어 원하는 형식으로 저장합니다. 저장본을 한 번 더 읽어 고친 내용과 글·표·쪽 나눔이 맞는지 확인한 뒤에만 결과 파일을 만듭니다. `.hwp`의 문단 번호와 표 번호는 `info --structure`로 봅니다.
+
+`--in-place`는 결과를 새 파일로 만들지 않고 그 파일 자체를 고칩니다. 원본이 아니라 작업용 사본(`보고서_작업.hwp`)에 여러 번 이어서 고칠 때만 쓰세요. 검증에 실패하면 사본은 그대로 남습니다.
+
+**쪽 배치가 어떻게 달라졌는지 보기** (Windows + 한글 필요)
+
+> `보고서.hwp`와 `보고서_작업.hwp`의 쪽 배치를 비교해줘. 거의 빈 쪽이 생겼는지도 봐줘
+
+```
+python scripts/hwp_com.py pages 보고서_작업.hwp
+python scripts/hwp_com.py layout-diff 보고서.hwp 보고서_작업.hwp
+```
+
+출력은 아래와 같은 형식입니다(값은 예시).
+
+```
+pages: 36 -> 38
+text: 2 change(s)
+  - [@41] 삭제된 문단
+  + [@52] 새로 넣은 문단
+forced breaks: 2 change(s)
+  - page break before @40 '카. 현상일수'
+  + page break before @33 '마. 기압'
+page starts: 26 change(s)
+  page 12: '카. 현상일수' -> '마. 기압'
+  …
+NOTE: 보고서_작업.hwp: page 13 has few characters (212; the median page has 890); it starts '바. 바람'
+```
+
+`pages`는 쪽마다 첫 줄과 글자 수를 보여줍니다. `layout-diff`는 두 파일의 쪽수, 달라진 문단, 생기거나 없어진 강제 쪽 나눔, 쪽마다 첫 줄이 달라진 곳을 보여주고, 글자가 유난히 적은 쪽을 `NOTE:`로 알려줍니다(그림만 있는 쪽도 걸리므로 참고용입니다). 쪽수가 달라졌다는 `NOTE:`가 나왔을 때 처음 달라진 쪽부터 보면 원인을 찾기 쉽습니다.
 
 **누름틀이 있는 양식 채우기** (Windows + 한글 필요)
 
@@ -137,8 +280,6 @@ python scripts/hwp_com.py fill 신청서.hwp 성명=홍길동 소속=총무팀
 python scripts/hwp_com.py convert 보고서.hwp --out 보고서.pdf
 python scripts/hwp_com.py convert 보고서.hwp --out 보고서.hwpx
 ```
-
-`.hwp` 문서의 표 한 칸이나 표 너비를 고칠 때는 HWPX로 바꾼 뒤 위의 `hwpx_edit.py` 명령을 쓰고, 결과를 다시 `.hwp`로 바꿉니다.
 
 **누름틀이 없는 양식 채우기** (`.hwpx`는 한글 불필요, `.hwp`는 Windows + 한글 필요)
 
@@ -187,11 +328,15 @@ python scripts/hwp_com.py fill 신청서.hwp 성명=홍길동 소속=총무팀 -
 | 작업 | 한글 없음 (모든 OS) | Windows + 한글 |
 |---|---|---|
 | HWPX 글·표 구조 읽기 | 가능 | 가능 |
-| HWPX 표 셀 치환, 빈 칸 채우기, 표 너비 | 가능 (한 줄 명령) | 가능 |
+| 글이 있는 위치(표 칸·캡션·머리말), 강제 줄바꿈·쪽 나눔 보기 (HWP·HWPX) | 가능 | 가능 |
+| HWPX 표 셀 치환, 한 군데만 치환, 빈 칸 채우기, 표 너비 | 가능 (한 줄 명령) | 가능 |
+| HWPX 문단 지우기·옮기기·넣기·합치기, 쪽 나눔 넣기·빼기 | 가능 (한 줄 명령) | 가능 |
 | HWP 글 추출 | 가능 (`olefile`) | 가능 |
 | HWP ↔ HWPX 변환, PDF 만들기 | 불가 | 가능 (한 줄 명령) |
-| 문서 전체 치환, 누름틀 채우기 (HWP·HWPX) | 불가 | 가능 (한 줄 명령) |
+| 문서 전체 치환, 여러 건 일괄 치환, 누름틀 채우기 (HWP·HWPX) | 불가 | 가능 (한 줄 명령) |
 | HWP 양식의 빈 칸 채우기 | 불가 | 가능 (한 줄 명령) |
+| HWP에서 한 칸·한 군데 치환, 문단 지우기·옮기기, 표 너비 | 불가 | 가능 (한 줄 명령) |
+| 쪽별 첫 줄 보기, 두 파일의 쪽 배치 비교 | 불가 | 가능 (한 줄 명령) |
 | 서식·테두리, 그림 | 불가 | 가능 (에이전트가 스크립트 작성) |
 
 ### 5. 결과 확인
@@ -208,13 +353,30 @@ python scripts/hwp_com.py fill 신청서.hwp 성명=홍길동 소속=총무팀 -
   1 difference(s)
   ```
 
-- 자동 검증은 글자와 표 구조만 봅니다. 줄 넘침이나 쪽수 변화는 결과 파일을 한글에서 열어 직접 확인하세요.
+- 문단까지 비교하려면 `diff`를 씁니다. 더해지거나 빠진 문단과, 생기거나 없어진 강제 쪽 나눔을 위치와 함께 보여줍니다.
+
+  ```
+  python scripts/hwpx_check.py diff 보고서.hwpx 보고서_edited.hwpx
+  ```
+
+  ```
+  - [@3] 기온 본문 (단위 : %) 첫째
+  + [@3] 기온 본문 (단위 : ℃) 첫째
+  2 changed line(s)
+  ```
+
+- 자동 검증은 글자, 표 구조, 강제 쪽 나눔 위치를 봅니다. 쪽수가 달라지면 `NOTE:`로 알려주고, 어느 쪽부터 달라졌는지는 `hwp_com.py layout-diff`로 볼 수 있습니다. 줄 넘침이나 글자 겹침 같은 모양은 결과 파일을 한글에서 열어 직접 확인하세요.
 
 ### 6. 막힐 때
 
 | 증상 | 해결 |
 |---|---|
-| 한글 작업이 멈춘 채 끝나지 않음, 또는 `TIMEOUT: Hangul did not respond` | 한글의 "접근 허용" 등 대화상자가 떠 있는 경우입니다. 작업 관리자에서 남아 있는 `Hwp.exe`를 끝낸 뒤, 에이전트에게 "창을 보이게 해서 다시 실행해줘"라고 하거나 명령에 `--visible`을 붙여 대화상자를 확인하세요. |
+| 한글 작업이 멈춘 채 끝나지 않음, 또는 `TIMEOUT: Hangul did not finish` | 한글의 "접근 허용" 등 대화상자가 떠 있거나, 파일이 커서 시간이 모자란 경우입니다. 작업 관리자에서 남아 있는 `Hwp.exe`를 끝낸 뒤, `--visible`을 붙여 대화상자가 있는지 확인하세요. 대화상자가 없으면 `--timeout 1200`처럼 제한 시간을 늘립니다. 기본 제한 시간은 180초에 파일 1MB마다 30초를 더한 값입니다. |
+| 쪽수가 늘었거나 어떤 쪽이 반쯤 비어 있음 | 강제 쪽 나눔이 엉뚱한 문단에 붙어 있는 경우가 많습니다. `breaks`(또는 `info --breaks`)로 위치를 보고 `page-break 문단 --off`로 뺀 뒤 필요한 곳에 `--on`으로 넣으세요. 어느 쪽부터 달라졌는지는 `layout-diff`로 봅니다. |
+| `matches N paragraphs` | 그 글자로 시작하는 문단이 여럿입니다. 안내된 번호를 보고 `@번호`나 `글자{{번호}}`로 하나를 정하세요. |
+| `not found in … (N of M pair(s))` | 일괄 치환 목록에 문서에 없는 글자가 있습니다. 목록을 고치거나 `--skip-missing`을 붙이세요. |
+| `output must differ from the source` | 결과를 원본과 같은 이름으로 저장하려 했습니다. 다른 이름을 주거나, 작업용 사본이면 `--in-place`를 쓰세요. |
+| 직접 만든 스크립트에서 `pyhwpx`를 불러오다 오류가 남 | 스크립트 이름이 `inspect.py`, `types.py`처럼 파이썬 기본 모듈과 같으면 그 파일이 대신 불려 옵니다. 파일 이름을 바꾸세요. |
 | `COM: unavailable (…)` | 괄호 안이 이유입니다. Windows가 아니거나, 한글 또는 `pyhwpx`가 설치되지 않았습니다. |
 | 문서를 열 수 없다고 함 | 암호가 걸렸거나 배포용 문서입니다. 스킬은 이를 우회하지 않습니다. 원본 파일을 받아 쓰세요. |
 | 같은 문서가 한글에 열려 있음 | 한글에서 닫은 뒤 다시 요청하세요. |
@@ -230,29 +392,48 @@ python scripts/hwp_com.py fill 신청서.hwp 성명=홍길동 소속=총무팀 -
 
 ```
 python scripts/hwpx_check.py text     FILE.hwpx      # 문단별 한 줄 텍스트 (줄바꿈·탭 보존)
+python scripts/hwpx_check.py text     FILE.hwpx --structure    # 위치 표시([@12 table 3 (2,1)] 등) + 강제 줄바꿈 ⏎ (--mark-breaks: ⏎만)
+python scripts/hwpx_check.py breaks   FILE.hwpx      # 강제 쪽 나눔·단 나눔·구역 시작 위치
+python scripts/hwpx_check.py find     FILE.hwpx TEXT # TEXT가 나오는 곳마다 번호와 위치
 python scripts/hwpx_check.py sections FILE.hwpx      # 숫자 섹션 순서 (section2 < section10)
 python scripts/hwpx_check.py tables   FILE.hwpx      # 표/셀 주소·병합 형상·셀별 텍스트 (--brief: 표당 한 줄, --cells: 칸당 한 줄)
-python scripts/hwpx_check.py compare  BEFORE.hwpx AFTER.hwpx   # 변경 감지 시 exit 1
+python scripts/hwpx_check.py compare  BEFORE.hwpx AFTER.hwpx   # 표 변경 감지 시 exit 1
+python scripts/hwpx_check.py diff     BEFORE.hwpx AFTER.hwpx   # 달라진 문단과 강제 쪽 나눔, 있으면 exit 1
 python scripts/hwpx_check.py manifest FILE.hwpx      # manifest/spine 구조 검증
 python scripts/hwp_text.py FILE.hwp --out out.txt    # HWP 5.0 텍스트 추출 + UTF-8 왕복 검증
+python scripts/hwp_text.py FILE.hwp --structure      # 위치 표시 + 강제 줄바꿈 ⏎ + 쪽 나눔 (--mark-breaks: ⏎만)
 python scripts/hwpx_edit.py replace FILE.hwpx --cell 0:0:0 Draft Final  # 대상 셀만 치환 + 자동 검증
+python scripts/hwpx_edit.py replace FILE.hwpx OLD NEW --anchor 궁평항 --move right   # 글자로 칸을 가리켜 치환
+python scripts/hwpx_edit.py replace FILE.hwpx OLD NEW --nth 2            # 2번(0부터) 한 군데만 (--after 기준문구: 그 뒤 첫 번째)
 python scripts/hwpx_edit.py fill    FILE.hwpx 성명=홍길동 --below 비고=없음 --cell 0:1:1=총무팀   # 빈 칸 채우기 + 자동 검증
 python scripts/hwpx_edit.py width   FILE.hwpx --table 0 --mm 150        # 표 너비 조절 + 자동 검증
 python scripts/hwpx_edit.py width   FILE.hwpx --table 0 --mm 150 --out 결과.hwpx   # 결과 경로 지정
+python scripts/hwpx_edit.py delete-range FILE.hwpx 시작 끝               # 시작 문단부터 끝 문단 앞까지 삭제 (--inclusive: 끝 포함)
+python scripts/hwpx_edit.py move-range   FILE.hwpx 시작 끝 --before 대상  # 문단 범위 이동 (--after 대상)
+python scripts/hwpx_edit.py insert-after FILE.hwpx 기준 "넣을 글"         # 기준 문단 뒤에 같은 모양의 문단 추가 (--like 문단)
+python scripts/hwpx_edit.py join         FILE.hwpx 문단                  # 다음 문단을 합침 (--line-breaks: 문단 안 강제 줄바꿈 제거)
+python scripts/hwpx_edit.py page-break   FILE.hwpx 문단 --off            # 강제 쪽 나눔 빼기 (--on: 넣기)
+python scripts/hwpx_edit.py page-break   작업본.hwpx 문단 --off --in-place  # 작업용 사본을 그대로 고치기
 
 # 아래는 Windows + 한글 + pyhwpx 필요
 python scripts/hwp_com.py probe                      # COM 사용 가능 여부 (--launch: 한글을 한 번 실행해 확인)
 python scripts/hwp_com.py selftest                   # 샘플 문서로 모든 명령을 점검 (--keep: 결과 파일 보존)
 python scripts/hwp_com.py info    FILE.hwp           # 쪽수, 표 목록, 누름틀 이름·값 (--cells: 칸 내용까지)
+python scripts/hwp_com.py info    FILE.hwp --structure --breaks --find TEXT   # 위치가 붙은 문단, 강제 쪽 나눔, TEXT가 나오는 곳
+python scripts/hwp_com.py pages   FILE.hwp           # 쪽마다 첫 줄과 글자 수, 글자가 적은 쪽 표시
+python scripts/hwp_com.py layout-diff BEFORE.hwp AFTER.hwp     # 쪽수·문단·쪽 나눔·쪽 시작 비교, 다르면 exit 1
 python scripts/hwp_com.py convert FILE.hwp --out FILE.hwpx     # HWP ↔ HWPX, PDF 변환 + 자동 검증
 python scripts/hwp_com.py replace FILE.hwp OLD NEW             # 문서 전체 치환 + 자동 검증
+python scripts/hwp_com.py replace FILE.hwp --pairs 목록.tsv     # 여러 건 일괄 치환, 검증은 한 번 (--skip-missing)
+python scripts/hwp_com.py replace FILE.hwp OLD NEW --nth 2     # hwpx_edit.py와 같은 옵션을 .hwp에도 (--after, --cell, --anchor)
+python scripts/hwp_com.py delete-range FILE.hwp 시작 끝         # 문단 명령·page-break·width도 같은 이름으로 .hwp에
 python scripts/hwp_com.py fill    FILE.hwp 성명=홍길동          # 누름틀(없으면 '성명' 오른쪽 빈 칸) 채우기 + 자동 검증
 python scripts/hwp_com.py replace FILE.hwp OLD NEW --visible   # 한글 창을 보이게 실행 (대화상자 확인용)
 ```
 
 ## 검증 원칙
 
-- 원본은 절대 수정하지 않고 결과를 별도 경로로 저장합니다.
+- 원본은 절대 수정하지 않고 결과를 별도 경로로 저장합니다. `--in-place`는 작업용 사본에만 씁니다.
 - 저장본을 다시 열어 확인합니다: 서식 변경(너비 ±30 HU 허용오차, 병합 형상, 셀별 텍스트·탭·줄바꿈), 치환(대상 위치 확인 + 대상 밖 동일 텍스트 보존), 추출(숫자 섹션 순서, 한글·한자·확장 유니코드 UTF-8 왕복).
 - 검증 실패 시 기존 결과 파일을 덮어쓰지 않습니다.
 - 암호/배포용 문서는 열기를 시도하지 않고 보고합니다.
@@ -267,10 +448,10 @@ references/
   hwpx-xml-editing.md           한글 없는 HWPX XML 직접 편집
   without-hangul.md             HWP 바이너리 읽기 + 외부 라이브러리 경로
 scripts/
-  hwpx_check.py                 HWPX 검증 헬퍼 (표준 라이브러리만)
-  hwp_text.py                   HWP 텍스트 추출 (olefile)
-  hwpx_edit.py                  단발성 셀 치환/빈 칸 채우기/표 너비 편집 + 검증 (표준 라이브러리만)
-  hwp_com.py                    한글(COM) 실행: 환경 점검, 변환, 전체 치환, 양식 채우기(누름틀·빈 칸) + 검증, 세션 도우미 (pyhwpx)
+  hwpx_check.py                 HWPX 읽기·검증: 위치가 붙은 텍스트, 쪽 나눔, 찾기, 비교 (표준 라이브러리만)
+  hwp_text.py                   HWP 텍스트 추출, 위치·줄바꿈 표시 (olefile)
+  hwpx_edit.py                  단발성 편집 + 검증: 셀·한 군데 치환, 빈 칸 채우기, 표 너비, 문단 명령 (표준 라이브러리만)
+  hwp_com.py                    한글(COM) 실행: 환경 점검, 변환, 전체·일괄 치환, 양식 채우기, hwpx_edit 명령을 .hwp에, 쪽 배치 비교 + 검증, 세션 도우미 (pyhwpx)
 ```
 
 ## 참고 프로젝트

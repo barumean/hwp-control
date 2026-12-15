@@ -110,6 +110,10 @@ Verify extraction against the success criteria: save the joined text as UTF-8, r
 - `CTRL_HEADER` payload starts with a 4-char ID stored reversed: `tbl ` → table, `gso ` → shape object.
 - `TABLE` record: row/col counts as `<HH` at payload offset 4.
 - `LIST_HEADER` (cell): col, row, colspan, rowspan as `<HHHH` at payload offset 8.
+- Records form a tree through `level`. A `LIST_HEADER` and its paragraphs sit at the same level, under the `CTRL_HEADER` that owns them: `tbl ` (a caption list before the `TABLE` record, cell lists after it), `head`/`foot` (header/footer), `fn  `/`en  ` (footnote/endnote), `gso ` (caption list directly under the control, text-box list deeper).
+- `PARA_HEADER` payload byte 11 holds the forced breaks of the paragraph: `0x01` section, `0x02` multi-column, `0x04` page, `0x08` column. An empty paragraph has no `PARA_TEXT` record.
+- In `PARA_TEXT`, code 10 is a forced line break (Shift+Enter) and code 13 the paragraph end; code 18 is an automatic number (caption or footnote number), whose value is in the paragraph's `atno` control (UINT16 at payload offset 8).
+- `scripts/hwp_text.py FILE.hwp --structure` uses the above to print one line per paragraph with its location (`[@12 table 3 (2,1)]`, `[@12 caption table 3]`, `[@12 header]`, …), forced line breaks as `⏎`, and `page-break` on paragraphs that carry a forced page break.
 - Writing binary HWP requires the full spec (DocInfo, char shapes, …) — use hwplib instead of hand-rolling.
 
 ## Fallbacks and limits
