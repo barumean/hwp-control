@@ -17,9 +17,17 @@
 
 실측 검증 환경: Hancom Office NEO 9.6.1 / pyhwpx 1.7.2. 다른 버전에서는 `hasattr`로 API 존재를 먼저 확인하고 저장 결과 검증으로 판정하세요. 버전별 호환성은 [SKILL.md](SKILL.md)의 Version compatibility 참고.
 
-`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 14단계를 모두 통과했습니다. 한글 실행·보안 모듈 등록·종료, `info`, `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP), `replace`(HWP·HWPX), `fill`(누름틀, 이름·주소로 빈 칸, 누름틀과 빈 칸 함께), 그리고 `hwpx_edit.py`로 고친 파일(셀 치환, 표 너비, 빈 칸 채우기)을 한글이 다시 여는 것까지입니다. 샘플은 작게 만든 문서라서 실제 양식에서는 다루지 못한 경우가 나올 수 있습니다.
+`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 26단계를 모두 통과했습니다. 확인한 것은 다음과 같습니다.
 
-그 뒤에 넣은 기능은 아직 실제 한글에서 돌려 보지 못했습니다. 여러 건 일괄 치환(`--pairs`), `.hwp`에서의 한 군데 치환·문단 명령·쪽 나눔·표 너비, 쪽 나눔 비교, `pages`/`layout-diff`, `--in-place`, 파일 크기에 따른 제한 시간이 여기에 해당합니다. 한글을 흉내 낸 대역 프로그램과 실제 샘플 파일로만 시험했습니다. `selftest`가 26단계로 늘어 이 기능들도 점검하니, 쓰기 전에 한 번 돌려 보세요.
+- 한글 실행·보안 모듈 등록·종료, `info`(`--structure`·`--breaks`·`--find` 포함)
+- `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP)
+- `replace`: 문서 전체(HWP·HWPX), 여러 건 일괄(`--pairs`), 한 군데(`--nth`), 칸 지정(`--anchor`)
+- `fill`: 누름틀, 이름·주소로 빈 칸, 누름틀과 빈 칸 함께
+- `.hwp`에서 `width`, `insert-after`, `join`, `page-break`(`--in-place`), `move-range`, `delete-range`
+- `pages`, `layout-diff`
+- `hwpx_edit.py`로 고친 파일(셀 치환, 표 너비, 빈 칸 채우기)을 한글이 다시 여는 것
+
+샘플은 작게 만든 문서(문단 하나, 2×2 표, 누름틀 하나)라서 실제 문서에서는 다루지 못한 경우가 나올 수 있습니다. `--skip-missing`, `join --line-breaks`, `page-break --off`, 구역이 여러 개이거나 머리말·캡션이 있는 문서, 큰 파일은 실제 한글에서 아직 확인하지 않았습니다. 실제 문서를 고친 뒤에는 결과 파일을 한글에서 열어 모양을 확인하세요.
 
 처음 쓰는 컴퓨터나 다른 한글 버전에서는 아래 두 명령으로 먼저 확인하세요.
 
