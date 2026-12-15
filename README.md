@@ -17,7 +17,7 @@
 
 실측 검증 환경: Hancom Office NEO 9.6.1 / pyhwpx 1.7.2. 다른 버전에서는 `hasattr`로 API 존재를 먼저 확인하고 저장 결과 검증으로 판정하세요. 버전별 호환성은 [SKILL.md](SKILL.md)의 Version compatibility 참고.
 
-`scripts/hwp_com.py`는 한글 실행·보안 모듈 등록·종료(`probe --launch`)까지 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 확인했습니다. `info`·`convert`·`replace`·`fill`은 아직 실제 한글에서 확인하지 않았습니다. 처음 쓰는 컴퓨터에서는 아래 두 명령으로 먼저 확인하세요.
+`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest`로 확인했습니다. 한글 실행·보안 모듈 등록·종료, `info`, `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP), `fill`, 그리고 `hwpx_edit.py`로 고친 파일을 한글이 다시 여는 것까지 통과했습니다. `replace`는 치환 자체는 정상이었고, 빈 누름틀의 안내문 때문에 검증이 실패하던 것을 고쳤지만 고친 뒤 실제 한글에서 다시 돌려보지는 않았습니다. 처음 쓰는 컴퓨터에서는 아래 두 명령으로 먼저 확인하세요.
 
 ```
 python scripts/hwp_com.py probe --launch    # 한글 실행·보안 모듈 등록·종료
@@ -78,7 +78,7 @@ table 0: Contents/section0.xml 3x2 width=41950HU (148.0mm) cells=5
 table 1: Contents/section0.xml 1x1 width=9000HU (31.8mm) cells=1
 ```
 
-`text`는 문단마다 한 줄씩 출력합니다(표 셀의 문단 포함). 표 번호는 0부터 세고, 표 안의 표는 별도 번호를 받습니다.
+`text`는 문단마다 한 줄씩 출력합니다(표 셀의 문단 포함). 채우지 않은 누름틀의 안내문은 문서 내용이 아니므로 출력하지 않습니다. 표 번호는 0부터 세고, 표 안의 표는 별도 번호를 받습니다.
 
 **표의 한 칸만 고치기** (한글 불필요)
 

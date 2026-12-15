@@ -474,14 +474,14 @@ def cmd_replace(args):
     if not args.old:
         raise ComError("OLD text must not be empty")
     with workspace() as run_dir, hwp_session(args.visible, args.timeout) as hwp:
-        before = snapshot(hwp, src, run_dir / "before.hwpx")
+        before = snapshot(hwp, src, run_dir / "before.hwpx", fields=True)
         count = before["text"].count(args.old)
         if count == 0:
             raise ComError(f"{args.old!r} not found in {src.name}")
         open_document(hwp, src)
         replace_all(hwp, args.old, args.new)
         export(hwp, candidate, FORMATS[out.suffix.lower()])
-        after = snapshot(hwp, candidate, run_dir / "after.hwpx")
+        after = snapshot(hwp, candidate, run_dir / "after.hwpx", fields=True)
     expected_tables = copy.deepcopy(before["tables"])
     for spec in expected_tables:
         for cell in spec["cells"]:
@@ -491,6 +491,18 @@ def cmd_replace(args):
     if after["text"] != expected_text:
         problems.append("text is not the expected replacement: "
                         + first_difference(expected_text, after["text"]))
+    # AllReplace writes the guide text of empty click-here fields into the file.
+    # The text comparison ignores guide text, so confirm with Hangul's own
+    # field values that every field holds what it should (empty ones still empty).
+    expected_fields = {key: value.replace(args.old, args.new)
+                       for key, value in before["fields"].items()}
+    if after["fields"] != expected_fields:
+        changed = [key for key in expected_fields
+                   if after["fields"].get(key) != expected_fields[key]]
+        problems.append("field values changed: " + ", ".join(
+            f"{key}: expected {expected_fields[key]!r}, got {after['fields'].get(key)!r}"
+            for key in changed) if changed else
+            f"field list changed: {list(expected_fields)} -> {list(after['fields'])}")
     summary = f"replace {args.old!r} -> {args.new!r} ({count} occurrence(s))"
     return publish(candidate, out, problems, summary,
                    page_note(before["pages"], after["pages"]))
