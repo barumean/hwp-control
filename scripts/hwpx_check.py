@@ -169,7 +169,9 @@ def table_specs(path):
         return tables
 
 
-def compare_tables(before, after):
+def compare_tables(before, after, text=True):
+    """Differences in table count, dimensions, addresses, merges, and (unless
+    text=False) per-cell text."""
     diffs = []
     if len(before) != len(after):
         diffs.append(f"table count {len(before)} -> {len(after)}")
@@ -187,7 +189,7 @@ def compare_tables(before, after):
                 diffs.append(f"table {i} cell {key}: merge geometry "
                              f"{bc['rowSpan']}x{bc['colSpan']} -> "
                              f"{ac['rowSpan']}x{ac['colSpan']}")
-            if bc["text"] != ac["text"]:
+            if text and bc["text"] != ac["text"]:
                 diffs.append(f"table {i} cell {key}: text "
                              f"{bc['text']!r} -> {ac['text']!r}")
     return diffs

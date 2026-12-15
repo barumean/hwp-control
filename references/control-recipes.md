@@ -8,6 +8,7 @@ Bundled verification helpers (stdlib only, run from any directory):
 
 - `scripts/hwpx_check.py` — mixed-content text, numeric section order, per-table cell geometry/text, before/after comparison, manifest/spine validation.
 - `scripts/hwp_text.py` — HWP 5.0 binary text extraction without Hangul (needs `olefile`).
+- `scripts/hwp_com.py` — the session setup, open/edit-mode check, quit, and temp cleanup below, packaged as `hwp_session()`, `open_document()`, `export()`, `snapshot()`. Import these in new scripts (`sys.path.insert(0, "<skill>/scripts")`) rather than copying the snippets.
 
 ## Contents
 
