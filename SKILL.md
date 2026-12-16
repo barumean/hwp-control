@@ -13,6 +13,7 @@ For tasks not covered by the fast path below, read only the relevant section of 
 - [content-editing.md](references/content-editing.md) — COM text/table/picture/field editing (from hwp-mcp)
 - [hwpx-xml-editing.md](references/hwpx-xml-editing.md) — safe direct HWPX XML editing (from hwpxskill)
 - [without-hangul.md](references/without-hangul.md) — HWP binary reading + rhwp/hwplib/kordoc routes
+- [report-conventions.md](references/report-conventions.md) — Korean report conventions: caption numbering, particles after numbers and units (은/는, 이/가, 을/를, 와/과, 으로/로)
 
 Bundled helpers (stdlib only, run from any directory):
 
