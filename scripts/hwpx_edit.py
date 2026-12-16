@@ -21,6 +21,10 @@ Run from any working directory:
                                      --take-from C2 [--force]
     python hwpx_edit.py cell-margin  FILE.hwpx --table T [--left N] [--right N]
                                      [--top N] [--bottom N] [--mm] [--cells]
+    python hwpx_edit.py renumber     FILE.hwpx --restart PARAGRAPH [...]
+                                     [--type TABLE,PICTURE|all] [--sync-only]
+    python hwpx_edit.py numbering    FILE.hwpx (--object N ... | --in-cells)
+                                     --type NONE|TABLE|PICTURE|EQUATION [--force]
 Every command takes --out OUT.hwpx (default FILE_edited.hwpx) or --in-place.
 
 `replace` matches text across run boundaries (a word split by formatting) and
@@ -69,10 +73,18 @@ table width stays. `cell-margin` sets the table's inner margin (`hp:inMargin`),
 or with `--cells` every cell's own margin (`hasMargin=1`), and NOTEs when it has
 no visible effect, leaves a column narrow, or makes rows taller.
 
+`renumber` restarts caption numbering (`hp:newNum num=1`) at body paragraphs
+for the given types and sets every caption's stored number to the number its
+object really gets (`--sync-only`: only that). `numbering` changes objects'
+numberingType (`--object N` as `hwpx_check.py numbered` lists them, or
+`--in-cells`: numbered objects in table cells without a caption, which eat
+caption numbers) and resyncs; NONE on a captioned object needs `--force`.
+
 Never modifies the source unless --in-place is given (use that only on a
 working copy). The edit is written to a temp file, reopened, and verified
-(requested change applied, everything else preserved, manifest OK) before it
-replaces the output path. On any failed check the previous output file is
+(requested change applied, everything else preserved, manifest OK, object
+inventory changed only as the edit implies: `OBJECTS same` or `OBJECTS <tag>
+<+-n>, ... (expected)`) before it replaces the output path. On any failed check the previous output file is
 kept. Exit codes: 0 verified, 1 verification failed, 2 usage/target error.
 """
 import argparse
@@ -431,30 +443,24 @@ def save_verified(src, out, roots, names, expected_specs, summary, check=None):
     return publish(src, out, roots, names, diffs, summary)
 
 
-OBJECT_TAGS = ("tbl tc pic equation ole container rect ellipse line arc polygon curve "
-               "connectLine textart video chart autoNum newNum fieldBegin footNote endNote "
-               "header footer").split()
+OBJECT_TAGS = chk.INVENTORY_TAGS
 
 
 def object_delta(nodes, sign=-1):
     """{tag: sign * count} of the inventory objects in nodes (each node included)."""
-    wanted = {HP + tag: tag for tag in OBJECT_TAGS}
-    delta = {}
-    for node in nodes:
-        for elem in node.iter():
-            tag = wanted.get(elem.tag)
-            if tag:
-                delta[tag] = delta.get(tag, 0) + sign
-    return delta
+    return {tag: sign * count for tag, count in chk.count_objects(nodes).items() if count}
 
 
 def publish(src, out, roots, names, diffs, summary, notes=(), delta=None):
-    """Shared tail: temp package -> manifest check -> diffs(tmp) -> replace out.
+    """Shared tail: temp package -> manifest check -> diffs(tmp) -> object
+    inventory -> replace out.
 
     `delta` is the object-inventory change the edit is expected to make
-    ({tag: +-n}; None or {} = no change). It is the hook for the W14 inventory
-    check: compare inventory(src) + delta with inventory(tmp) next to diffs(tmp).
+    ({tag: +-n}; None or {} = no change). The temp package's inventory must
+    equal inventory(src) + delta exactly; on success `OBJECTS same` or
+    `OBJECTS <tag> <+-n>, ... (expected)` is printed.
     """
+    delta = {key: value for key, value in (delta or {}).items() if value}
     edited = {name: serialize(root) for name, root in roots if name in names}
     tmp_fd, tmp = tempfile.mkstemp(prefix=".hwpx_edit_", suffix=".hwpx",
                                    dir=os.path.dirname(out))
@@ -463,6 +469,9 @@ def publish(src, out, roots, names, diffs, summary, notes=(), delta=None):
         write_package(src, tmp, edited)
         problems = chk.check_manifest(tmp)
         found = diffs(tmp)
+        _, inventory = chk.inventory_check(chk.object_inventory(src),
+                                           chk.object_inventory(tmp), delta, strict=True)
+        problems += inventory
         if problems or found:
             for problem in problems:
                 print("PROBLEM:", problem)
@@ -476,6 +485,7 @@ def publish(src, out, roots, names, diffs, summary, notes=(), delta=None):
             os.remove(tmp)
     for note in notes:
         print("NOTE:", note)
+    print(chk.objects_summary(delta))
     print(f"OK {summary}; verified; saved {out}")
     return 0
 
@@ -743,6 +753,7 @@ def delete_range_cmd(args, src, out):
     start, end = take_range(blocks, args)
     if end - start == len(blocks):
         raise EditError("refusing to delete every paragraph of the document")
+    delta = object_delta([block["para"] for block in blocks[start:end]])
     for block in blocks[start:end]:
         block["root"].remove(block["para"])
     expected = [plain(block) for block in blocks[:start] + blocks[end:]]
@@ -750,7 +761,7 @@ def delete_range_cmd(args, src, out):
                f"{show(blocks, end - 1)}")
     return finish(src, out, roots, blocks, expected, summary,
                   break_notes(blocks, start, end, "the break was deleted with it"),
-                  blocks[start:end])
+                  blocks[start:end], delta)
 
 
 def move_range_cmd(args, src, out):
@@ -1497,6 +1508,231 @@ def cell_margin_cmd(args, src, out):
     return table_publish(src, out, roots, name, before_specs, summary, check, notes, delta={})
 
 
+# --- renumber / numbering ---------------------------------------------------------
+
+NUMBER_TYPES = chk.NUMBER_TYPES
+
+
+def parse_types(text):
+    """--type of renumber: 'TABLE,PICTURE' | 'all' -> ['TABLE', 'PICTURE', ...]."""
+    if text.strip().lower() == "all":
+        return list(NUMBER_TYPES)
+    types = []
+    for item in text.split(","):
+        item = item.strip().upper()
+        if item not in NUMBER_TYPES:
+            raise EditError(f"--type {text!r}: use a comma list of {', '.join(NUMBER_TYPES)}, "
+                            "or all")
+        if item not in types:
+            types.append(item)
+    if not types:
+        raise EditError("--type must name at least one of " + ", ".join(NUMBER_TYPES))
+    return types
+
+
+def resync_captions(roots, header):
+    """Set every caption autoNum `num` to its effective number.
+
+    Returns (changes, captions): changes = [(caption, old num, new num)].
+    """
+    _, captions = chk.numbering_model(roots, header)
+    changes = []
+    for cap in captions:
+        if cap["effective"] is not None and cap["num"] != cap["effective"]:
+            cap["autonum"].set("num", str(cap["effective"]))
+            changes.append((cap, cap["num"], cap["effective"]))
+            for seg in cap["para"].findall(HP + "linesegarray"):
+                cap["para"].remove(seg)
+    return changes, captions
+
+
+def numbering_state(roots):
+    """What renumber/numbering verify: numberingType of every object and the
+    stored num of every caption autoNum, in document order."""
+    types = [elem.get("numberingType") for _, root in roots for elem in root.iter()
+             if elem.get("numberingType") is not None]
+    nums = [(elem.get("numType"), elem.get("num")) for _, root in roots
+            for elem in root.iter(HP + "autoNum")]
+    news = [(elem.get("numType"), elem.get("num")) for _, root in roots
+            for elem in root.iter(HP + "newNum")]
+    return types, nums, news
+
+
+def numbering_publish(src, out, roots, blocks, header, summary, notes=(), delta=None):
+    """Save a numbering edit: text unchanged, numbering state as planned, no
+    caption number out of step with its object."""
+    names = {name for name, _ in roots}
+    expected_blocks = [plain(block) for block in blocks]
+    planned = numbering_state(roots)
+
+    def diffs(tmp):
+        tmp_roots, tmp_blocks = load_model(tmp)
+        found = block_diffs(expected_blocks, tmp_blocks)
+        state = numbering_state(tmp_roots)
+        for what, want, got in zip(("numberingType", "caption autoNum", "newNum"),
+                                   planned, state):
+            if want != got:
+                found.append(f"{what} values {got} differ from the plan {want}")
+        _, captions = chk.numbering_model(tmp_roots, chk.header_root_of(tmp))
+        found.extend(f"caption [{cap['label']}] {cap['type']} num={cap['num']} but the "
+                     f"object is number {cap['effective']}"
+                     for cap in captions
+                     if cap["effective"] is not None and cap["num"] != cap["effective"])
+        return found
+
+    return publish(src, out, roots, names, diffs, summary, notes, delta)
+
+
+def unnumbered_captions(captions):
+    return [f"caption [{cap['label']}] {cap['type']} belongs to an object that is not "
+            f"numbered as {cap['type']}; its number cannot be resynced (check with "
+            "hwpx_check.py captions / numbered)"
+            for cap in captions if cap["effective"] is None]
+
+
+def restart_position(para):
+    """(run, index) where a newNum ctrl goes: first child of the first run, after
+    the section/column definitions of a section's first paragraph."""
+    run = para.find(HP + "run")
+    if run is None:
+        run = ET.Element(HP + "run", {"charPrIDRef": last_char_shape(para)})
+        para.insert(0, run)
+    index = 0
+    for child in run:
+        if child.tag == HP + "secPr" or (child.tag == HP + "ctrl"
+                                         and child.find(HP + "colPr") is not None):
+            index += 1
+            continue
+        break
+    return run, index
+
+
+def renumber_cmd(args, src, out):
+    """Restart caption numbering at body paragraphs (hp:newNum) and resync every
+    caption number. Expected inventory delta: the added newNum."""
+    types = parse_types(args.type)
+    if not args.restart and not args.sync_only:
+        raise EditError("give --restart PARAGRAPH (repeatable), or --sync-only")
+    if args.restart and args.sync_only:
+        raise EditError("--sync-only resyncs only; it takes no --restart")
+    roots, blocks = load_model(src)
+    header = chk.header_root_of(src)
+    added, lines = 0, []
+    for ref in args.restart:
+        index = find_para(blocks, ref)
+        para = blocks[index]["para"]
+        have = {elem.get("numType") for elem in para.iter(HP + "newNum")
+                if elem.get("num") == "1"}
+        run, at = restart_position(para)
+        for kind in types:
+            if kind in have:
+                lines.append(f"RESTART {show(blocks, index)} {kind}: already restarts at 1")
+                continue
+            ctrl = ET.Element(HP + "ctrl")
+            ET.SubElement(ctrl, HP + "newNum", {"num": "1", "numType": kind})
+            run.insert(at, ctrl)
+            at += 1
+            added += 1
+            have.add(kind)
+            lines.append(f"RESTART {show(blocks, index)} {kind}: numbering restarts at 1")
+        for seg in para.findall(HP + "linesegarray"):
+            para.remove(seg)
+    changes, captions = resync_captions(roots, header)
+    for cap, old, new in changes:
+        lines.append(f"RESYNC caption [{cap['label']}] {cap['type']} {old} -> {new}")
+    if not added and not changes:
+        for line in lines:
+            print(line)
+        print("OK renumber: every caption number already matches; no output written")
+        return 0
+    for line in lines:
+        print(line)
+    summary = f"renumber: {added} restart(s) added, {len(changes)} caption number(s) resynced"
+    return numbering_publish(src, out, roots, blocks, header, summary,
+                             unnumbered_captions(captions), {"newNum": added})
+
+
+def numbering_cmd(args, src, out):
+    """Set numberingType of numbered objects; resync caption numbers afterwards.
+    Expected inventory delta: none."""
+    if bool(args.object) == bool(args.in_cells):
+        raise EditError("give --object N (repeatable) or --in-cells")
+    roots, blocks = load_model(src)
+    header = chk.header_root_of(src)
+    objects, _ = chk.numbering_model(roots, header)
+    listing = "hwpx_check.py numbered FILE"
+    if args.in_cells:
+        targets = [obj for obj in objects if obj["in_cell"] and not obj["caption"]]
+        if not targets:
+            print("OK numbering: no numbered object without a caption inside a table cell; "
+                  "no output written")
+            return 0
+    else:
+        targets = []
+        for number in args.object:
+            if not 0 <= number < len(objects):
+                raise EditError(f"--object {number}: the document has {len(objects)} numbered "
+                                f"object(s), 0..{len(objects) - 1}; list them with {listing}")
+            if objects[number] not in targets:
+                targets.append(objects[number])
+    kind = args.type
+    lines = []
+    for obj in targets:
+        elem = obj["element"]
+        cap = elem.find(HP + "caption")
+        autonums = list(cap.iter(HP + "autoNum")) if cap is not None else []
+        if kind == "NONE" and autonums and not args.force:
+            raise EditError(f"object {obj['index']} [{obj['label']}] {obj['tag']} has a "
+                            "caption with a number; NONE would leave that caption without "
+                            "a number source. Pass --force to do it anyway")
+        old = elem.get("numberingType")
+        elem.set("numberingType", kind)
+        if kind != "NONE":
+            for autonum in autonums:
+                autonum.set("numType", kind)
+        lines.append(f"NUMBERING object {obj['index']} [{obj['label']}] {obj['tag']} "
+                     f"{old} -> {kind}")
+    changes, captions = resync_captions(roots, header)
+    for cap, old, new in changes:
+        lines.append(f"RESYNC caption [{cap['label']}] {cap['type']} {old} -> {new}")
+    for line in lines:
+        print(line)
+    if not changes and all(obj["numberingType"] == kind for obj in targets):
+        print(f"OK numbering: already {kind}; no output written")
+        return 0
+    summary = (f"numbering: {len(targets)} object(s) set to {kind}, {len(changes)} caption "
+               "number(s) resynced")
+    return numbering_publish(src, out, roots, blocks, header, summary,
+                             unnumbered_captions(captions), {})
+
+
+def check_args(args):
+    """Argument checks that need neither the file nor Hangul (hwp_com.py runs
+    them before it launches Hangul). Raises EditError."""
+    cmd = args.cmd
+    if cmd == "renumber":
+        parse_types(args.type)
+        if not args.restart and not args.sync_only:
+            raise EditError("give --restart PARAGRAPH (repeatable), or --sync-only")
+        if args.restart and args.sync_only:
+            raise EditError("--sync-only resyncs only; it takes no --restart")
+    elif cmd == "numbering":
+        if bool(args.object) == bool(args.in_cells):
+            raise EditError("give --object N (repeatable) or --in-cells")
+    elif cmd == "set-cell":
+        parse_cell_address(args.address)
+    elif cmd == "delete-row":
+        if args.count < 1 or args.row < 0:
+            raise EditError("--row must be >= 0 and --count >= 1")
+    elif cmd == "cell-margin":
+        if all(getattr(args, side) is None for side in SIDES):
+            raise EditError("give at least one of --left, --right, --top, --bottom")
+    elif cmd == "replace-batch":
+        _, problems = read_pairs(args.pairs)
+        if problems:
+            raise EditError(f"{args.pairs}: " + "; ".join(problems))
+
+
 COMMANDS = {
     "replace": replace_cmd,
     "width": width_cmd,
@@ -1512,6 +1748,8 @@ COMMANDS = {
     "delete-row": delete_row_cmd,
     "col-width": col_width_cmd,
     "cell-margin": cell_margin_cmd,
+    "renumber": renumber_cmd,
+    "numbering": numbering_cmd,
 }
 
 
@@ -1525,6 +1763,7 @@ def run(args):
                         "to overwrite a working copy on purpose, use --in-place")
     if not os.path.isfile(src):
         raise EditError(f"source not found: {src}")
+    check_args(args)
     return COMMANDS[args.cmd](args, src, out)
 
 
@@ -1661,6 +1900,28 @@ def add_commands(sub, common=(), only=None):
     mar.add_argument("--cells", action="store_true",
                      help="set every own cell's cellMargin and hasMargin=1 instead of inMargin")
     output(mar)
+    ren = command("renumber", "restart caption numbering at paragraphs (newNum) and resync "
+                  "every caption number")
+    ren.add_argument("--restart", action="append", default=[], metavar="PARAGRAPH",
+                     help="body paragraph (@N or leading text) where numbering restarts at 1 "
+                          "(repeatable)")
+    ren.add_argument("--type", default="TABLE,PICTURE", metavar="TYPES",
+                     help="comma list of TABLE, PICTURE, EQUATION, or all "
+                          "(default TABLE,PICTURE)")
+    ren.add_argument("--sync-only", action="store_true",
+                     help="only set every caption's stored number to its effective number")
+    output(ren)
+    num = command("numbering", "set the numbering type of numbered objects (e.g. NONE for "
+                  "pictures in cells), then resync caption numbers")
+    which = num.add_mutually_exclusive_group()
+    which.add_argument("--object", action="append", type=int, default=[], metavar="N",
+                       help="object index as hwpx_check.py numbered lists it (repeatable)")
+    which.add_argument("--in-cells", action="store_true",
+                       help="every numbered object inside a table cell without a caption")
+    num.add_argument("--type", required=True, choices=("NONE",) + NUMBER_TYPES)
+    num.add_argument("--force", action="store_true",
+                     help="allow NONE on an object whose caption carries a number")
+    output(num)
 
 
 def build_parser():

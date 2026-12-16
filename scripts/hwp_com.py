@@ -25,6 +25,17 @@ Needs Windows + Hancom Hangul + `pip install pyhwpx`. Run from any directory:
     python hwp_com.py join         FILE PARAGRAPH [--sep TEXT] [--line-breaks]
     python hwp_com.py page-break   FILE PARAGRAPH (--on | --off)
     python hwp_com.py width        FILE --table TABLE (--mm MM | --hu HU)
+    python hwp_com.py insert-before FILE ANCHOR TEXT [--like PARAGRAPH]
+    python hwp_com.py replace-batch FILE --pairs PAIRS.tsv
+    python hwp_com.py set-cell     FILE T:R:C NEW --expect OLD [--loose] [--collapse]
+    python hwp_com.py delete-row   FILE --table T --row R [--count N]
+    python hwp_com.py col-width    FILE --table T --col C (--hu N | --mm X) --take-from C2
+    python hwp_com.py cell-margin  FILE --table T [--left N] [--right N] [--top N]
+                                   [--bottom N] [--mm] [--cells]
+    python hwp_com.py renumber     FILE --restart PARAGRAPH [...] [--type ...] [--sync-only]
+    python hwp_com.py numbering    FILE (--object N ... | --in-cells) --type NONE|... [--force]
+    python hwp_com.py rebuild ORIGINAL EDITED.hwpx --out OUT.(hwp|hwpx)
+                              [--allow TAG=DELTA ...] [--max-changed N]
     python hwp_com.py selftest [--keep]
 Editing commands take --out OUT (default FILE_edited.EXT) or --in-place.
 Commands that write a document take --expect-pages N|same (a different page
@@ -52,9 +63,12 @@ one file or many in one Hangul session.
 captions included. `--pairs` runs many replacements in one Hangul session and
 verifies once: a UTF-8 file with one `OLD<TAB>NEW` per line, applied top to
 bottom; a pair that is not found stops the command before anything is written
-unless `--skip-missing` is given. With `--nth`, `--after`, `--cell`, or
-`--anchor` only one occurrence or one table cell is changed (see hwpx_edit.py
-for these options and for the paragraph commands below).
+unless `--skip-missing` is given. A list with a third COUNT column (exact number
+of occurrences expected; empty or `*` = at least one) or a fourth SCOPE column
+(`all`, `cell T:R:C`, `@N`) runs as `replace-batch` through the XML route.
+With `--nth`, `--after`, `--cell`, or `--anchor` only one occurrence or one
+table cell is changed (see hwpx_edit.py for these options and for the
+paragraph commands below).
 
 `fill` fills a form. `NAME=VALUE` sets the field called NAME (click-here field
 or cell field; every field with that name, `NAME{{n}}` only the n-th). When no
@@ -62,13 +76,20 @@ field has that name, NAME is taken as a label: the cell whose whole text is
 NAME (spaces ignored), and VALUE goes into the empty cell to its right.
 `--below` fills the cell under a label, `--cell` a cell by address.
 
-`delete-range`, `move-range`, `insert-after`, `join`, `page-break`, and `width`
-are the hwpx_edit.py commands, usable on .hwp as well. A paragraph is named
+`delete-range`, `move-range`, `insert-after`, `join`, `page-break`, `width`,
+`insert-before`, `replace-batch`, `set-cell`, `delete-row`, `col-width`,
+`cell-margin`, `renumber`, and `numbering` are the hwpx_edit.py commands,
+usable on .hwp as well. A paragraph is named
 `@N` (as `info --structure` numbers it) or by the text it starts with. These
 commands, position-specific `replace`, and cell `fill` all work the same way:
 Hangul exports an HWPX copy, hwpx_edit.py edits that copy, Hangul reopens it
 and saves it in the output format, and the saved file is read back once more
 and compared with the edit.
+
+`rebuild` takes an HWPX edited by any other tool: Hangul opens EDITED and
+saves OUT; the saved file must hold exactly what EDITED holds (text, tables,
+forced breaks, object inventory), and ORIGINAL vs OUT must pass
+`hwpx_check.py verify-edit` (`--allow`, `--max-changed`).
 
 `selftest` builds a sample document in a temp folder and runs every command
 against it, printing PASS/FAIL per step.
@@ -1440,12 +1461,32 @@ def read_pairs(path):
     return pairs
 
 
+def pair_columns(path):
+    """Most tab-separated columns on any non-blank line of a --pairs file (0 if unreadable)."""
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            lines = fh.read().split("\n")
+    except (OSError, UnicodeDecodeError):
+        return 0  # read_pairs reports it
+    return max((len(line.rstrip("\r").split("\t")) for line in lines
+                if line.strip()), default=0)
+
+
 def cmd_replace(args):
     positional = any(getattr(args, name) is not None
                      for name in ("cell", "anchor", "nth", "after"))
     if args.pairs:
         if args.old is not None or positional or args.move:
             raise ComError("--pairs takes the place of OLD NEW and of the position options")
+        if pair_columns(args.pairs) > 2:
+            # COUNT/SCOPE columns: guarded batch through the XML route
+            if args.skip_missing:
+                raise ComError("--skip-missing does not apply to a --pairs file with COUNT "
+                               "or SCOPE columns (every line's COUNT is checked)")
+            _, problems = hwpx_edit.read_pairs(args.pairs)
+            if problems:
+                raise ComError(f"{args.pairs}: " + "; ".join(problems))
+            return cmd_xml(args, "replace-batch")
         pairs = read_pairs(args.pairs)
     elif args.old is None or args.new is None:
         raise ComError("give OLD and NEW, or --pairs FILE")
@@ -1525,16 +1566,22 @@ def cmd_replace(args):
     return publish(candidate, out, problems, summary, notes, after["pages"])
 
 
-def cmd_xml(args):
-    """Edit Hangul's HWPX export with hwpx_edit.py; Hangul saves and rereads it."""
+def cmd_xml(args, cmd=None):
+    """Edit Hangul's HWPX export with hwpx_edit.py; Hangul saves and rereads it.
+
+    cmd: the hwpx_edit command to run (default args.cmd; `replace --pairs` with
+    COUNT/SCOPE columns runs `replace-batch`).
+    """
+    cmd = cmd or args.cmd
     src, out, candidate = resolve_paths(args, "_edited")
     if out.suffix.lower() == ".pdf":
-        raise ComError(f"{args.cmd} writes .hwp or .hwpx; convert the result to PDF afterwards")
+        raise ComError(f"{cmd} writes .hwp or .hwpx; convert the result to PDF afterwards")
     with workspace() as run_dir, \
             hwp_session(args.visible, session_timeout(args, src)) as hwp:
         before = snapshot(hwp, src, run_dir / "before.hwpx", fields=True)
         edited, log = run_dir / "edited.hwpx", io.StringIO()
         job = copy.copy(args)
+        job.cmd = cmd
         job.file, job.out, job.in_place = str(run_dir / "before.hwpx"), str(edited), False
         try:
             with contextlib.redirect_stdout(log):
@@ -1547,8 +1594,10 @@ def cmd_xml(args):
         if code or not edited.is_file():
             # A failed check of the XML edit, or nothing to change.
             print("\n".join(line for line in lines if not line.startswith("FAIL ")))
-            if code:
+            if code == 1:
                 print(f"FAIL verification of the XML edit; {out} left untouched")
+            elif code:
+                print(f"nothing written; {out} left untouched")
             return code
         expected = read_package(edited)
         progress("reopen")
@@ -1561,22 +1610,88 @@ def cmd_xml(args):
         problems.append("text differs from the edit: "
                         + first_difference(expected["text"], after["text"]))
     problems += break_problems(expected["breaks"], after["breaks"])
-    if args.cmd == "width" and args.table < len(after["tables"]):
+    if cmd == "width" and args.table < len(after["tables"]):
         want, got = (state["tables"][args.table]["width"] for state in (expected, after))
         if abs(want - got) > hwpx_edit.WIDTH_TOL:
             problems.append(f"table {args.table} width: expected {want} HU, got {got} HU")
     had, have = field_names(before["fields"]), field_names(after["fields"])
-    if have - had or (had - have and args.cmd != "delete-range"):
+    if have - had or (had - have and cmd not in ("delete-range", "delete-row")):
         problems.append(f"field list changed: {list(before['fields'])} "
                         f"-> {list(after['fields'])}")
     problems += guard(args, before["pages"], after["pages"])
     summary = next(line for line in lines if line.startswith("OK "))
     summary = summary[3:].split("; verified; saved ")[0]
+    # hwpx_edit's own report (PAIR, RESYNC, OBJECTS, ... lines), NOTEs below
+    for line in lines:
+        if not line.startswith(("OK ", "NOTE: ")):
+            print(line)
     notes = [line[6:] for line in lines if line.startswith("NOTE: ")]
     notes.append("the edit was made in an HWPX copy exported by Hangul, which Hangul "
                  f"then reopened and saved as {out.suffix.lower()}")
     return publish(candidate, out, problems, summary,
                    notes + page_note(before["pages"], after["pages"]), after["pages"])
+
+
+def rebuild_paths(args):
+    """Validate rebuild's arguments (no Hangul): (original, edited, allow)."""
+    edited = Path(args.edited).resolve()
+    if edited.suffix.lower() != ".hwpx":
+        raise ComError(f"rebuild: EDITED must be an .hwpx file (the HWPX another tool "
+                       f"edited), not {edited.name!r}")
+    try:
+        allow = chk.parse_allow(args.allow)
+    except ValueError as exc:
+        raise ComError(str(exc))
+    if args.max_changed is not None and args.max_changed < 0:
+        raise ComError("--max-changed must be 0 or more")
+    if Path(args.out).suffix.lower() not in (".hwp", ".hwpx"):
+        raise ComError(f"rebuild writes .hwp or .hwpx, not {Path(args.out).suffix!r}")
+    if not edited.is_file():
+        raise ComError(f"EDITED not found: {edited}")
+    original = Path(args.file).resolve()
+    if not original.is_file():
+        raise ComError(f"ORIGINAL not found: {original}")
+    return original, edited, allow
+
+
+def cmd_rebuild(args):
+    """Let Hangul save an externally edited HWPX; check nothing was lost.
+
+    (a) the package Hangul saves must hold exactly what EDITED holds (text,
+    tables, forced breaks, object inventory); (b) ORIGINAL vs the saved file
+    must pass verify-edit (--allow, --max-changed); plus --expect-pages.
+    """
+    original, edited, allow = rebuild_paths(args)
+    args.in_place = False
+    src, out, candidate = resolve_paths(args)
+    fmt = FORMATS[out.suffix.lower()]
+    with workspace() as run_dir:
+        with hwp_session(args.visible, session_timeout(args, original, edited)) as hwp:
+            before = snapshot(hwp, original, run_dir / "original.hwpx")
+            progress("rebuild")
+            open_document(hwp, edited)
+            export(hwp, candidate, fmt)
+            after = snapshot(hwp, candidate, run_dir / "candidate.hwpx")
+        progress("verify")
+        problems = ["Hangul changed the edit: " + problem for problem in
+                    chk.identical_problems(str(edited), str(run_dir / "candidate.hwpx"))]
+        print("REBUILD candidate vs EDITED: "
+              + ("identical" if not problems else f"{len(problems)} difference(s)"))
+        report = chk.verify_edit(str(run_dir / "original.hwpx"),
+                                 str(run_dir / "candidate.hwpx"), allow, args.max_changed)
+    for line in report["lines"]:
+        if not line.startswith("PROBLEM: "):
+            print(line)
+    print("VERIFY-EDIT " + report["result"][len("RESULT "):])
+    problems += report["problems"]
+    if args.max_changed is not None and report["changed"] > args.max_changed:
+        problems.append(f"{report['changed']} paragraph(s) changed, more than "
+                        f"--max-changed {args.max_changed}")
+    problems += guard(args, before["pages"], after["pages"])
+    summary = (f"rebuild {edited.name} -> {fmt} ({report['changed']} paragraph(s) changed "
+               f"against {original.name})")
+    return publish(candidate, out, problems, summary,
+                   page_note(before["pages"], after["pages"]), after["pages"])
 
 
 def cmd_fill(args):
@@ -1920,9 +2035,16 @@ def build_parser():
     cmd.add_argument("old", nargs="?")
     cmd.add_argument("new", nargs="?")
     cmd.add_argument("--pairs", metavar="FILE",
-                     help="UTF-8 file with one OLD<TAB>NEW per line, applied in order")
+                     help="UTF-8 file, one OLD<TAB>NEW[<TAB>COUNT[<TAB>SCOPE]] per line, "
+                          "applied in order. Two columns: Hangul's replace-all over the whole "
+                          "document. With COUNT (exact number of occurrences expected; empty "
+                          "or * = at least one) and/or SCOPE (all | cell T:R:C | @N = body "
+                          "paragraph N and what is nested in it) the list runs as "
+                          "replace-batch through the XML route: any count mismatch lists "
+                          "every bad line and writes nothing (exit 2)")
     cmd.add_argument("--skip-missing", action="store_true",
-                     help="with --pairs: apply the rest when some OLD is not found")
+                     help="with a two-column --pairs file: apply the rest when some OLD is "
+                          "not found")
     hwpx_edit.add_replace_selectors(cmd)
     output(cmd)
     add_expect_pages(cmd)
@@ -1939,6 +2061,20 @@ def build_parser():
     output(cmd)
     add_expect_pages(cmd)
     cmd.set_defaults(func=cmd_fill)
+    cmd = sub.add_parser("rebuild", parents=[common],
+                         help="save an HWPX edited by another tool through Hangul, verified "
+                              "against the original")
+    cmd.add_argument("file", metavar="ORIGINAL", help="the document before the edit")
+    cmd.add_argument("edited", metavar="EDITED.hwpx", help="the edited HWPX")
+    cmd.add_argument("--out", required=True, metavar="OUT",
+                     help="output .hwp or .hwpx (never ORIGINAL)")
+    cmd.add_argument("--allow", action="append", default=[], metavar="TAG=DELTA",
+                     help="object count change the edit is meant to make, e.g. pic=-1 "
+                          "(repeatable; tags as hwpx_check.py objects prints them)")
+    cmd.add_argument("--max-changed", type=int, metavar="N",
+                     help="fail when more than N paragraphs changed against ORIGINAL")
+    add_expect_pages(cmd)
+    cmd.set_defaults(func=cmd_rebuild)
     hwpx_edit.add_commands(sub, [common], only=XML_COMMANDS)
     for name in XML_COMMANDS:
         if name in sub.choices:  # names hwpx_edit.py does not define yet are skipped
@@ -1956,6 +2092,13 @@ def validate(args):
         page_guard(getattr(args, "expect_pages", None), 1, 1)
     except ValueError as exc:
         raise ComError(str(exc))
+    if args.cmd in XML_COMMANDS:
+        try:
+            hwpx_edit.check_args(args)
+        except hwpx_edit.EditError as exc:
+            raise ComError(str(exc))
+    if args.cmd == "rebuild":
+        rebuild_paths(args)
     try:
         if getattr(args, "clip", None):
             parse_clip(args.clip)
