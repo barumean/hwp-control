@@ -2,10 +2,15 @@
 
 Needs Windows + Hancom Hangul + `pip install pyhwpx`. Run from any directory:
     python hwp_com.py probe   [--launch]
-    python hwp_com.py info    FILE [--cells] [--structure] [--breaks] [--find TEXT]
-    python hwp_com.py pages   FILE
-    python hwp_com.py layout-diff BEFORE AFTER
-    python hwp_com.py convert FILE --out OUT.(hwp|hwpx|pdf)
+    python hwp_com.py info    FILE [--cells] [--structure [--merge-cells]] [--breaks]
+                              [--find TEXT]
+    python hwp_com.py pages   FILE [--range A-B] [--tsv]
+    python hwp_com.py layout-diff BEFORE AFTER [--raw] [--render-changed DIR
+                                  [--render-limit 6]]
+    python hwp_com.py render  FILE (--page N | --pages A-B) (--out PNG | --outdir DIR)
+                              [--dpi 150] [--clip X0,Y0,X1,Y1]
+    python hwp_com.py convert FILE --out OUT.(hwp|hwpx|pdf) [--pages A-B]
+    python hwp_com.py convert FILE [FILE ...] --outdir DIR --to hwp|hwpx|pdf
     python hwp_com.py replace FILE OLD NEW
     python hwp_com.py replace FILE --pairs PAIRS.tsv [--skip-missing]
     python hwp_com.py replace FILE OLD NEW (--nth N | --after TEXT |
@@ -22,6 +27,12 @@ Needs Windows + Hancom Hangul + `pip install pyhwpx`. Run from any directory:
     python hwp_com.py width        FILE --table TABLE (--mm MM | --hu HU)
     python hwp_com.py selftest [--keep]
 Editing commands take --out OUT (default FILE_edited.EXT) or --in-place.
+Commands that write a document take --expect-pages N|same (a different page
+count is a verification failure). Every command takes --done-file PATH (the
+final `RESULT OK|FAIL <cmd> exit=<code> pages=<n|-> out=<path|->` line, written
+atomically on every exit path), --log PATH (copy of all output), --quiet (no
+`PROGRESS <elapsed>s <stage>` lines on stderr), and --kill-stale (end Hwp.exe
+processes that earlier runs started and left behind; never any other Hwp.exe).
 
 `probe` reports whether the COM route is usable (works on any OS; `--launch`
 also starts Hangul once). `info` prints pages, tables, and field values;
@@ -29,10 +40,13 @@ also starts Hangul once). `info` prints pages, tables, and field values;
 location (`[@12]`, `[@12 table 3 (2,1)]`, `[@12 caption table 3]`, `[@12
 header]`, ...; forced line breaks shown as ⏎), `--breaks` the forced page
 breaks, `--find TEXT` the numbered occurrences of TEXT. `pages` prints each
-page's first line and character count and marks pages with few characters.
-`layout-diff` compares two files: page count, changed paragraphs, forced page
-breaks, and where each page starts (it exits 1 when they differ). `convert`
-changes format (HWP <-> HWPX, or to PDF).
+page's first body line (header/footer text and page numbers skipped) and
+character count and marks pages with few characters. `layout-diff` compares
+two files: page count, the first page whose start differs (FIRST-DIVERGENCE;
+bullets and spaces ignored unless --raw), changed paragraphs, forced page
+breaks, and where each page starts (it exits 1 when they differ). `render`
+writes page images (PNG). `convert` changes format (HWP <-> HWPX, or to PDF),
+one file or many in one Hangul session.
 
 `replace FILE OLD NEW` replaces text in the whole document, header, footer and
 captions included. `--pairs` runs many replacements in one Hangul session and
@@ -84,9 +98,12 @@ import contextlib
 import copy
 import importlib.util
 import io
+import json
 import os
 import platform
+import re
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -105,12 +122,321 @@ SECURITY_KEYS = (r"Software\HNC\HwpAutomation\Modules",
 HANGUL_FREE = "hwpx_check.py, hwpx_edit.py, hwp_text.py"
 DEFAULT_TIMEOUT = 180
 TIMEOUT_PER_MB = 30
-XML_COMMANDS = ("width", "delete-range", "move-range", "insert-after", "join", "page-break")
+# Commands routed through hwpx_edit.py (Hangul exports HWPX, hwpx_edit edits it,
+# Hangul saves the result). Adding a name here is all it takes: the command is
+# picked up from hwpx_edit.add_commands when hwpx_edit.py defines it (names it
+# does not define yet are skipped), routed to cmd_xml, and gets --expect-pages.
+XML_COMMANDS = ("width", "delete-range", "move-range", "insert-after", "join", "page-break",
+                "insert-before", "set-cell", "delete-row", "col-width", "cell-margin",
+                "replace-batch", "renumber", "numbering")
 SPARSE_SHARE = 0.4
 
 
 class ComError(Exception):
     pass
+
+
+# --- pure helpers (unit-tested without Hangul) -----------------------------
+
+def page_guard(spec, before, after):
+    """Problems for --expect-pages: None, "same", or a page count (digits).
+
+    Any other spec raises ValueError. Unknown counts (None) are a problem
+    whenever a spec is given.
+    """
+    if spec is None:
+        return []
+    spec = str(spec).strip()
+    if spec == "same":
+        if before is None or after is None:
+            return [f"page count unknown ({before} -> {after}); --expect-pages same "
+                    "cannot be checked"]
+        if after != before:
+            return [f"page count changed {before} -> {after} (--expect-pages same)"]
+        return []
+    if not spec.isdigit() or int(spec) <= 0:
+        raise ValueError(f"--expect-pages takes a page count or 'same', not {spec!r}")
+    if after is None:
+        return [f"page count unknown; expected {int(spec)} (--expect-pages {spec})"]
+    if after != int(spec):
+        return [f"page count {after}, expected {int(spec)} (--expect-pages {spec})"]
+    return []
+
+
+def parse_page_range(text):
+    """'3-5' -> (3, 5); '4' -> (4, 4); pages count from 1. ValueError otherwise."""
+    match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", str(text))
+    if not match:
+        raise ValueError(f"page range {text!r}: use A-B or N (pages from 1)")
+    first = int(match.group(1))
+    last = int(match.group(2)) if match.group(2) else first
+    if first < 1 or last < first:
+        raise ValueError(f"page range {text!r}: pages start at 1 and A must not exceed B")
+    return first, last
+
+
+BULLETS = "-–—◦•⦁·∙○●▪■□◆◇※"
+PAGE_NUMBER_LINE = (re.compile(r"^[-–—\s]*\d+[-–—\s]*$"), re.compile(r"^\d+\s*/\s*\d+$"))
+
+
+def normalize_line(text):
+    """A line without leading bullets and without any whitespace (for comparison)."""
+    text = text or ""
+    while True:
+        stripped = text.lstrip(BULLETS + " \t　 ")
+        if stripped == text:
+            break
+        text = stripped
+    return "".join(text.split())
+
+
+def first_divergence(rows_a, rows_b, raw=False):
+    """(page from 1, first line a, first line b) of the first differing page start.
+
+    Compares normalize_line(row["first"]) unless raw. A page missing on one
+    side counts as different and gives None for that side. (None, None, None)
+    when every page starts the same.
+    """
+    key = (lambda s: s) if raw else normalize_line
+    for index in range(max(len(rows_a), len(rows_b))):
+        a = rows_a[index]["first"] if index < len(rows_a) else None
+        b = rows_b[index]["first"] if index < len(rows_b) else None
+        if a is None or b is None or key(a) != key(b):
+            return index + 1, a, b
+    return None, None, None
+
+
+def first_body_line(lines, exclude=()):
+    """The first line that is neither header/footer text (exclude) nor a page number."""
+    skip = {normalize_line(item) for item in exclude}
+    skip.discard("")
+    for line in lines:
+        norm = normalize_line(line)
+        if not norm or norm in skip:
+            continue
+        if any(pattern.match(line.strip()) for pattern in PAGE_NUMBER_LINE):
+            continue
+        return line
+    return ""
+
+
+def parse_tasklist_csv(text):
+    """Sorted unique PIDs from `tasklist /FO CSV /NH` output ("INFO: ..." -> [])."""
+    pids = set()
+    for line in (text or "").splitlines():
+        match = re.match(r'\s*"[^"]*"\s*,\s*"(\d+)"', line)
+        if match:
+            pids.add(int(match.group(1)))
+    return sorted(pids)
+
+
+def stale_pids(registry, running):
+    """PIDs recorded by earlier runs that are still running."""
+    return sorted(set(registry) & set(running))
+
+
+def merge_cell_lines(lines):
+    """Consecutive structure lines of the same table cell joined with ' | '."""
+    out, last = [], None
+    for line in lines:
+        match = re.match(r"^\[([^\]]*table \d+ \(\d+,\d+\))\] ?(.*)$", line)
+        label = match.group(1) if match else None
+        if label is not None and label == last:
+            out[-1] += " | " + match.group(2)
+        else:
+            out.append(line)
+        last = label
+    return out
+
+
+def parse_clip(text):
+    """'X0,Y0,X1,Y1' (mm from the page's top-left) -> four floats."""
+    parts = str(text).split(",")
+    try:
+        values = tuple(float(part) for part in parts)
+    except ValueError:
+        values = ()
+    if len(values) != 4:
+        raise ValueError(f"--clip takes X0,Y0,X1,Y1 in mm, not {text!r}")
+    x0, y0, x1, y1 = values
+    if min(values) < 0 or x1 <= x0 or y1 <= y0:
+        raise ValueError(f"--clip {text!r}: need 0 <= X0 < X1 and 0 <= Y0 < Y1 (mm)")
+    return values
+
+
+def pdf_page_count(data):
+    """Pages in a PDF (best effort, stdlib only); None when it cannot tell."""
+    pages = len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", data))
+    if pages:
+        return pages
+    counts = [int(n) for n in re.findall(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", data)]
+    counts += [int(n) for n in re.findall(rb"/Count\s+(\d+)[^>]*?/Type\s*/Pages\b", data)]
+    return max(counts) if counts else None
+
+
+# --- run state: RESULT line, --done-file, --log, PROGRESS ------------------
+
+RUN = {"cmd": None, "start": None, "quiet": True, "done_file": None, "log": None,
+       "pages": None, "out": None, "pids": [], "last": 0.0, "stage": ""}
+RUN_LOCK = threading.Lock()
+
+
+def progress(stage):
+    """`PROGRESS <elapsed>s <stage>` on stderr unless --quiet."""
+    if RUN["start"] is None:
+        return
+    with RUN_LOCK:
+        RUN["last"], RUN["stage"] = time.monotonic(), stage
+        if RUN["quiet"]:
+            return
+        elapsed = int(time.monotonic() - RUN["start"])
+        try:
+            print(f"PROGRESS {elapsed}s {stage}", file=sys.stderr, flush=True)
+        except Exception:
+            pass
+
+
+def start_heartbeat(period=30):
+    """While a long COM call blocks, report every `period` s that it is still running."""
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(5):
+            if time.monotonic() - RUN["last"] >= period:
+                stage = RUN["stage"].split(" (")[0]
+                progress(f"{stage} (still running)")
+
+    threading.Thread(target=beat, daemon=True).start()
+    return stop
+
+
+def result_line(code):
+    pages = RUN["pages"] if RUN["pages"] is not None and code == 0 else "-"
+    out = RUN["out"] if RUN["out"] and code == 0 else "-"
+    return (f"RESULT {'OK' if code == 0 else 'FAIL'} {RUN['cmd'] or '-'} exit={code} "
+            f"pages={pages} out={out}")
+
+
+def write_done_file(path, line):
+    """Write the RESULT line atomically (temp file + replace)."""
+    if not path:
+        return
+    path = Path(path).resolve()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        with open(temp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(line + "\n")
+        os.replace(temp, path)
+    except OSError as exc:
+        print(f"WARN: could not write --done-file {path}: {exc}", file=sys.stderr)
+
+
+class Tee(io.TextIOBase):
+    """Write to a stream and to the --log file."""
+
+    def __init__(self, stream, log):
+        self.stream, self.log = stream, log
+
+    def write(self, text):
+        self.stream.write(text)
+        with contextlib.suppress(Exception):
+            self.log.write(text)
+            self.log.flush()
+        return len(text)
+
+    def flush(self):
+        self.stream.flush()
+
+    @property
+    def encoding(self):
+        return getattr(self.stream, "encoding", "utf-8")
+
+
+def finish(code):
+    """Print the RESULT line last and write it to --done-file."""
+    line = result_line(code)
+    print(line, flush=True)
+    write_done_file(RUN["done_file"], line)
+    return line
+
+
+# --- Hwp.exe processes -----------------------------------------------------
+
+def registry_path():
+    return Path(tempfile.gettempdir()) / "hwp-control" / "launched_pids.json"
+
+
+def running_hwp_pids():
+    """PIDs of running Hwp.exe processes; None when that cannot be listed."""
+    if sys.platform != "win32":
+        return None
+    try:
+        proc = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Hwp.exe", "/FO", "CSV", "/NH"],
+                              capture_output=True, timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_tasklist_csv(proc.stdout.decode("mbcs" if os.name == "nt" else "utf-8",
+                                                 "replace"))
+
+
+def load_registry():
+    try:
+        with open(registry_path(), encoding="utf-8") as fh:
+            return sorted({int(pid) for pid in json.load(fh)})
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def save_registry(pids):
+    path = registry_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        with open(temp, "w", encoding="utf-8") as fh:
+            json.dump(sorted(set(pids)), fh)
+        os.replace(temp, path)
+    except OSError:
+        pass
+
+
+def kill_pid(pid):
+    """Force-end one process by PID (only PIDs this tool launched)."""
+    try:
+        proc = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                              timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def kill_recorded():
+    """Kill the Hwp.exe this run launched (timeout or failed quit), if still running."""
+    for pid in list(RUN["pids"]):
+        running = running_hwp_pids() or []
+        if pid in running and kill_pid(pid):
+            print(f"KILLED Hwp.exe {pid} (launched by this run)", file=sys.__stdout__,
+                  flush=True)
+        save_registry([p for p in load_registry() if p != pid])
+        RUN["pids"].remove(pid)
+
+
+def kill_stale():
+    """--kill-stale: end Hwp.exe processes earlier runs launched and left behind."""
+    running = running_hwp_pids()
+    if running is None:
+        print("NOTE: --kill-stale: cannot list Hwp.exe processes here")
+        return
+    registry = load_registry()
+    for pid in stale_pids(registry, running):
+        if kill_pid(pid):
+            print(f"KILLED stale Hwp.exe {pid}")
+        else:
+            print(f"WARN: could not end stale Hwp.exe {pid}")
+    # Forget PIDs that are no longer running (they may be reused by other programs).
+    save_registry([pid for pid in registry if pid in (running_hwp_pids() or [])])
 
 
 # --- session ---------------------------------------------------------------
@@ -139,6 +465,11 @@ def launch(visible=False):
         from pyhwpx import Hwp
     except ImportError as exc:
         raise ComError(f"pyhwpx is not usable ({exc}); run: pip install pyhwpx")
+    progress("launch")
+    before = running_hwp_pids()
+    if before:
+        print("NOTE: Hwp.exe already running before launch (PIDs "
+              + ", ".join(map(str, before)) + "); left untouched")
     hwp = last = None
     for attempt in range(3):
         if attempt:
@@ -150,6 +481,7 @@ def launch(visible=False):
             last = exc
     if hwp is None:
         raise ComError(f"could not start Hangul: {last}")
+    record_launch(before)
     hwp.hwp.SetMessageBoxMode(0x2FFF1)
     if not register_security_module(hwp):
         if not visible:
@@ -161,8 +493,43 @@ def launch(visible=False):
     return hwp
 
 
+def record_launch(before):
+    """Remember the PID of the Hwp.exe just started (after - before).
+
+    Only an unambiguous single new PID is recorded, so a Hwp.exe started at the
+    same moment by someone else is never taken for ours.
+    """
+    after = running_hwp_pids()
+    if before is None or after is None:
+        return
+    new = sorted(set(after) - set(before))
+    if len(new) == 1:
+        RUN["pids"].append(new[0])
+        save_registry(load_registry() + new)
+    elif new:
+        print(f"NOTE: several new Hwp.exe processes ({', '.join(map(str, new))}); "
+              "none recorded, none will be killed")
+
+
+def forget_launch(wait=10):
+    """After a clean quit: wait for our Hwp.exe to exit, then drop it from the registry."""
+    deadline = time.monotonic() + wait
+    for pid in list(RUN["pids"]):
+        while pid in (running_hwp_pids() or []) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if pid in (running_hwp_pids() or []):
+            continue  # still running: kill_recorded() handles it
+        save_registry([p for p in load_registry() if p != pid])
+        RUN["pids"].remove(pid)
+
+
 def quit_hangul(hwp, timeout=10):
-    """Discard the open document and quit, on a dedicated COM thread."""
+    """Discard the open document and quit, on a dedicated COM thread.
+
+    True when Hangul confirmed the quit within `timeout` seconds.
+    """
+    progress("quit")
+    done = []
     try:
         import pythoncom
         import win32com.client
@@ -180,6 +547,7 @@ def quit_hangul(hwp, timeout=10):
                 if document:
                     document.Clear(option=1)
                 app.Quit()
+                done.append(True)
             finally:
                 pythoncom.CoUninitialize()
 
@@ -188,10 +556,12 @@ def quit_hangul(hwp, timeout=10):
         thread.join(timeout)
         if thread.is_alive():
             print(f"WARN: Hangul did not quit within {timeout}s; a popup is probably "
-                  "waiting. Click 확인 or end Hwp.exe in Task Manager")
+                  "waiting" + ("; ending the Hwp.exe this run started" if RUN["pids"] else
+                               ". Click 확인 or end Hwp.exe in Task Manager"))
     except Exception as exc:
         print(f"WARN: could not quit Hangul cleanly ({exc}); "
               "end Hwp.exe in Task Manager if it is still running")
+    return bool(done)
 
 
 def start_watchdog(seconds):
@@ -200,9 +570,21 @@ def start_watchdog(seconds):
         print(f"TIMEOUT: Hangul did not finish within {seconds}s. Either the file needs "
               "longer (rerun with a larger --timeout, for example --timeout 1200), or a "
               "dialog is waiting (password, recovery, 접근 허용; rerun with --visible to "
-              "see it). A hidden Hwp.exe may still be running: end it in Task Manager "
-              "first", file=sys.__stdout__, flush=True)
-        os._exit(3)
+              "see it).", file=sys.__stdout__, flush=True)
+        try:
+            kill_recorded()  # only the Hwp.exe this run started
+            if RUN["pids"] or not RUN.get("tracked"):
+                print("A hidden Hwp.exe may still be running: end it in Task Manager "
+                      "(or rerun with --kill-stale)", file=sys.__stdout__, flush=True)
+            line = result_line(3)
+            print(line, file=sys.__stdout__, flush=True)
+            if RUN["log"]:
+                with contextlib.suppress(Exception):
+                    RUN["log"].write(line + "\n")
+                    RUN["log"].flush()
+            write_done_file(RUN["done_file"], line)
+        finally:
+            os._exit(3)
 
     timer = threading.Timer(seconds, fire)
     timer.daemon = True
@@ -227,13 +609,18 @@ def hwp_session(visible=False, timeout=DEFAULT_TIMEOUT):
     than the default: several minutes for tens of MB.
     """
     watchdog = start_watchdog(timeout) if timeout and not visible else None
+    heartbeat = start_heartbeat()
     try:
         hwp = launch(visible)
+        RUN["tracked"] = bool(RUN["pids"])
         try:
             yield hwp
         finally:
-            quit_hangul(hwp)
+            if quit_hangul(hwp):
+                forget_launch()
+            kill_recorded()
     finally:
+        heartbeat.set()
         if watchdog:
             watchdog.cancel()
 
@@ -274,6 +661,7 @@ def open_document(hwp, path, edit=True):
     if reason:
         raise ComError(f"{path.name} is {reason}; it cannot be opened for editing "
                        "and this skill does not bypass that")
+    progress(f"open {path.name}")
     try:
         hwp.hwp.XHwpDocuments.Active_XHwpDocument.Clear(option=1)
     except Exception:
@@ -297,6 +685,7 @@ def open_document(hwp, path, edit=True):
 def export(hwp, path, fmt):
     """Save the current document to path; fail unless a non-empty file appears."""
     path = Path(path).resolve()
+    progress(f"export {fmt} {path.name}")
     if path.exists():
         path.unlink()
     result = hwp.save_as(str(path), format=fmt)
@@ -352,30 +741,50 @@ def read_package(path):
                        for item in chk.forced_breaks(roots)]}
 
 
-def snapshot(hwp, path, temp_hwpx, fields=False, pages=False):
-    """Open path from disk and read it back through a fresh HWPX export."""
+def snapshot(hwp, path, temp_hwpx, fields=False, pages=False, page_range=None):
+    """Open path from disk and read it back through a fresh HWPX export.
+
+    pages=True adds `page_rows` (all pages, or page_range=(first, last)).
+    """
     open_document(hwp, path, edit=False)
     state = {"pages": page_count(hwp),
              "fields": read_fields(hwp) if fields else {}}
     if pages:
-        state["page_rows"] = page_rows(hwp, state["pages"] or 0)
+        progress("pages")
+        state["page_rows"] = page_rows(hwp, state["pages"] or 0, page_range)
     export(hwp, temp_hwpx, "HWPX")
     state.update(read_package(temp_hwpx))
+    if pages:
+        exclude = margin_texts(state["roots"])
+        for row in state["page_rows"]:
+            row["first"] = first_body_line(row.pop("lines"), exclude)
     return state
 
 
-def page_rows(hwp, count):
-    """Per page, as Hangul lays the document out: first line and character count.
+def margin_texts(roots):
+    """Lines of header and footer text (they repeat at the top/bottom of pages)."""
+    lines = set()
+    for label, text, _ in chk.entries(roots, "\n"):
+        if label.endswith(" header") or label.endswith(" footer"):
+            lines.update(line.strip() for line in text.split("\n") if line.strip())
+    return lines
+
+
+def page_rows(hwp, count, page_range=None):
+    """Per page, as Hangul lays the document out: text lines and character count.
 
     GetPageText returns the page's body text first, then the text of its
-    tables and text boxes, so `first` is the first body line when there is one.
+    tables and text boxes (header/footer text may come first; snapshot()
+    removes it when it picks the page's first line). Each row carries `page`
+    (from 1), `lines`, and `chars`; `first` is set to lines[0] here.
     """
+    first, last = page_range or (1, count)
     rows = []
-    for index in range(count):
-        text = hwp.hwp.GetPageText(pgno=index, option=0xFFFFFFFF) or ""
+    for number in range(first, min(last, count) + 1):
+        text = hwp.hwp.GetPageText(pgno=number - 1, option=0xFFFFFFFF) or ""
         lines = [line.strip() for line in text.replace("\r", "\n").split("\n")
                  if line.strip()]
-        rows.append({"first": lines[0] if lines else "",
+        rows.append({"page": number, "lines": lines, "first": lines[0] if lines else "",
                      "chars": sum(len("".join(line.split())) for line in lines)})
     return rows
 
@@ -446,7 +855,12 @@ def resolve_paths(args, default_suffix=None):
     return src, out, candidate
 
 
-def publish(candidate, out, problems, summary, notes=()):
+def publish(candidate, out, problems, summary, notes=(), pages=None):
+    """Replace out with the verified candidate, or report the problems (exit 1).
+
+    pages: the output's page count, reported on the RESULT line.
+    """
+    progress("verify")
     for note in notes:
         print("NOTE:", note)
     if problems:
@@ -457,8 +871,14 @@ def publish(candidate, out, problems, summary, notes=()):
     if not retry_file(lambda: os.replace(candidate, out)):
         print(f"FAIL could not replace {out}; it is locked. Close it in Hangul and rerun")
         return 1
+    RUN["out"], RUN["pages"] = str(out), pages
     print(f"OK {summary}; verified; saved {out}")
     return 0
+
+
+def guard(args, before, after):
+    """--expect-pages problems (the value was validated before Hangul started)."""
+    return page_guard(getattr(args, "expect_pages", None), before, after)
 
 
 def first_difference(expected, actual):
@@ -539,6 +959,18 @@ def cmd_probe(args):
             except OSError:
                 state = "not set (set on first run)"
             print(f"security module [{key_path}]: {state}")
+    if sys.platform != "win32":
+        print("Hwp.exe running: n/a (not Windows)")
+    else:
+        running = running_hwp_pids()
+        if running is None:
+            print("Hwp.exe running: unknown (tasklist failed)")
+        else:
+            print("Hwp.exe running: " + (", ".join(map(str, running)) or "none"))
+            stale = stale_pids(load_registry(), running)
+            if stale:
+                print("NOTE: left behind by earlier runs: " + ", ".join(map(str, stale))
+                      + " (any command with --kill-stale ends them)")
     if reasons:
         print(f"COM: unavailable ({'; '.join(reasons)}). "
               f"Use the Hangul-free scripts: {HANGUL_FREE}")
@@ -564,6 +996,7 @@ def cmd_info(args):
     with workspace() as run_dir, \
             hwp_session(args.visible, session_timeout(args, src)) as hwp:
         state = snapshot(hwp, src, run_dir / "info.hwpx", fields=True)
+    RUN["pages"] = state["pages"]
     print(f"file: {src}")
     print(f"pages: {state['pages'] if state['pages'] is not None else 'unknown'}")
     for index, spec in enumerate(state["tables"]):
@@ -585,31 +1018,145 @@ def cmd_info(args):
     if args.find:
         print("\n".join(chk.find_lines(state["roots"], args.find)[0]))
     if args.structure:
-        print("\n".join(chk.structure_lines(state["roots"])))
+        lines = chk.structure_lines(state["roots"])
+        if args.merge_cells:
+            lines = merge_cell_lines(lines)
+        print("\n".join(lines))
     return 0
 
 
 def few_characters(rows):
     median, sparse = sparse_pages(rows)
-    return [f"page {index + 1} has few characters ({rows[index]['chars']}; the median "
-            f"page has {median}); it starts {rows[index]['first'][:30]!r}"
+    return [f"page {rows[index].get('page', index + 1)} has few characters "
+            f"({rows[index]['chars']}; the median page has {median}); it starts "
+            f"{rows[index]['first'][:30]!r}"
             for index in sparse]
 
 
 def cmd_pages(args):
     src = existing(args.file)
+    page_range = parse_page_range(args.range) if args.range else None
     with workspace() as run_dir, \
             hwp_session(args.visible, session_timeout(args, src)) as hwp:
-        state = snapshot(hwp, src, run_dir / "pages.hwpx", pages=True)
+        state = snapshot(hwp, src, run_dir / "pages.hwpx", pages=True, page_range=page_range)
+    RUN["pages"] = state["pages"]
+    if page_range and state["pages"] is not None and page_range[0] > state["pages"]:
+        raise ComError(f"--range {args.range}: {src.name} has {state['pages']} page(s)")
+    if args.tsv:
+        for row in state["page_rows"]:
+            first = " ".join(row["first"].split("\t"))
+            print(f"{row['page']}\t{row['chars']}\t{first}")
+        return 0
     print(f"file: {src}")
     print(f"pages: {state['pages'] if state['pages'] is not None else 'unknown'}")
-    for index, row in enumerate(state["page_rows"]):
-        print(f"page {index + 1}: {row['chars']} chars | {row['first'][:60]}")
+    for row in state["page_rows"]:
+        print(f"page {row['page']}: {row['chars']} chars | {row['first'][:60]}")
     for line in few_characters(state["page_rows"]):
         print("NOTE:", line)
     print("\n".join(chk.break_lines(chk.forced_breaks(state["roots"])))
           or "forced breaks: none")
     return 0
+
+
+# --- page images -----------------------------------------------------------
+
+def render_page(hwp, number, dpi, run_dir, clip=None):
+    """(width, height, rows) of page `number` (from 1) of the open document.
+
+    Uses the raw COM call CreatePageImage(Path, pgno, resolution, depth, Format).
+    pgno is 0-based there: pyhwpx's create_page_image(pgno=1) passes pgno=0 for
+    the first page (pyhwpx/core.py). LIVE-CHECK on the installed Hangul: render
+    --page 1 of a document whose pages differ and compare with the window.
+    """
+    import imgutil
+
+    progress(f"render page {number}")
+    bmp = Path(run_dir) / f"page_{number}_{dpi}.bmp"
+    if bmp.exists():
+        bmp.unlink()
+    hwp.hwp.CreatePageImage(Path=str(bmp), pgno=number - 1, resolution=int(dpi),
+                            depth=24, Format="bmp")
+    if not bmp.is_file() or bmp.stat().st_size == 0:
+        raise ComError(f"Hangul did not write an image of page {number}")
+    data = bmp.read_bytes()
+    retry_file(bmp.unlink)
+    try:
+        image = imgutil.read_bmp(data)
+        if clip:
+            box = tuple(imgutil.mm_to_px(value, dpi) for value in clip)
+            image = imgutil.crop(*image, box)
+    except ValueError as exc:
+        raise ComError(f"page {number} image: {exc} (--clip is in mm from the page's "
+                       "top-left corner)")
+    return image
+
+
+def save_png(image, path):
+    import imgutil
+
+    path = Path(path)
+    temp = path.with_name(path.stem + "_writing.png")
+    temp.write_bytes(imgutil.write_png(*image))
+    if not retry_file(lambda: os.replace(temp, path)):
+        raise ComError(f"could not write {path}; it is locked")
+
+
+def cmd_render(args):
+    src = existing(args.file)
+    first, last = parse_page_range(args.pages or args.page)
+    if args.out and last > first:
+        raise ComError("--out takes one page; use --outdir DIR for a page range")
+    clip = parse_clip(args.clip) if args.clip else None
+    if args.out:
+        targets = [Path(args.out).resolve()]
+        if targets[0].suffix.lower() != ".png":
+            raise ComError("render writes PNG files; give --out NAME.png")
+        targets[0].parent.mkdir(parents=True, exist_ok=True)
+    else:
+        outdir = Path(args.outdir).resolve()
+        outdir.mkdir(parents=True, exist_ok=True)
+        targets = [outdir / f"{src.stem}_p{number}.png" for number in range(first, last + 1)]
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, src)) as hwp:
+        open_document(hwp, src, edit=False)
+        count = page_count(hwp)
+        if count is not None and last > count:
+            raise ComError(f"{src.name} has {count} page(s); cannot render page {last}")
+        for number, target in zip(range(first, last + 1), targets):
+            image = render_page(hwp, number, args.dpi, run_dir, clip)
+            save_png(image, target)
+            print(f"RENDER page {number} -> {target} ({image[0]}x{image[1]} px, "
+                  f"{args.dpi} dpi)")
+    RUN["pages"] = count
+    RUN["out"] = str(targets[0] if args.out else Path(args.outdir).resolve())
+    return 0
+
+
+def render_changed(hwp, run_dir, outdir, docs, pages, dpi):
+    """PNGs of `pages` of both documents and a before | after contact sheet."""
+    import imgutil
+
+    outdir = Path(outdir).resolve()
+    outdir.mkdir(parents=True, exist_ok=True)
+    blank = (1, 1, [b"\xff\xff\xff"])
+    images = {}
+    for side, path, count in docs:
+        open_document(hwp, path, edit=False)
+        for number in pages:
+            if count is not None and number > count:
+                images[side, number] = blank
+                continue
+            image = render_page(hwp, number, dpi, run_dir)
+            target = outdir / f"{side}_p{number}.png"
+            save_png(image, target)
+            print(f"RENDER {side} page {number} -> {target}")
+            images[side, number] = image
+    sheet = imgutil.contact_sheet([images[side, number] for number in pages
+                                   for side in ("before", "after")], columns=2)
+    target = outdir / "contact_sheet.png"
+    save_png(sheet, target)
+    print(f"RENDER contact sheet (before | after, pages {', '.join(map(str, pages))}) "
+          f"-> {target}")
 
 
 def cmd_layout_diff(args):
@@ -618,6 +1165,19 @@ def cmd_layout_diff(args):
             hwp_session(args.visible, session_timeout(args, old, new)) as hwp:
         before = snapshot(hwp, old, run_dir / "before.hwpx", pages=True)
         after = snapshot(hwp, new, run_dir / "after.hwpx", pages=True)
+        rows_a, rows_b = before["page_rows"], after["page_rows"]
+        divergence = first_divergence(rows_a, rows_b, raw=args.raw)
+        render = []
+        if args.render_changed and divergence[0] is not None:
+            key = (lambda s: s) if args.raw else normalize_line
+            render = [number for number in range(divergence[0],
+                                                  max(len(rows_a), len(rows_b)) + 1)
+                      if number > len(rows_a) or number > len(rows_b)
+                      or key(rows_a[number - 1]["first"]) != key(rows_b[number - 1]["first"])]
+            render = render[:max(1, args.render_limit)]
+            render_changed(hwp, run_dir, args.render_changed,
+                           (("before", old, before["pages"]), ("after", new, after["pages"])),
+                           render, args.render_dpi)
 
     def listing(title, lines):
         if not lines:
@@ -631,10 +1191,15 @@ def cmd_layout_diff(args):
             print(f"  ... {len(lines) - len(shown)} more (--limit 0 shows all)")
 
     same_pages = before["pages"] == after["pages"]
+    RUN["pages"] = after["pages"]
     print(f"pages: {before['pages']}" + (" (same)" if same_pages else f" -> {after['pages']}"))
+    if divergence[0] is None:
+        print("FIRST-DIVERGENCE none")
+    else:
+        print(f"FIRST-DIVERGENCE page={divergence[0]} before={divergence[1]!r} "
+              f"after={divergence[2]!r}")
     text = chk.diff_lines(before["roots"], after["roots"])
     breaks = chk.break_diff_lines(before["roots"], after["roots"])
-    rows_a, rows_b = before["page_rows"], after["page_rows"]
     first = lambda rows, index: (repr(rows[index]["first"][:50]) if index < len(rows)
                                  else "(no such page)")
     starts = [f"page {index + 1}: {first(rows_a, index)} -> {first(rows_b, index)}"
@@ -646,41 +1211,210 @@ def cmd_layout_diff(args):
     for name, rows in ((old.name, rows_a), (new.name, rows_b)):
         for line in few_characters(rows):
             print(f"NOTE: {name}: {line}")
+    if args.render_changed and not render:
+        print("RENDER none (every page starts the same)")
     return 0 if same_pages and not (text or breaks or starts) else 1
 
 
-def cmd_convert(args):
-    src, out, candidate = resolve_paths(args)
-    fmt = FORMATS[out.suffix.lower()]
+# --- convert ---------------------------------------------------------------
+
+# Candidate names for the print-to-PDF route with a custom page range. Hangul
+# converts these names to its own codes (PrintRange()/PrintDevice()); which
+# names and which action the installed version accepts must be probed LIVE.
+# Nothing is printed unless the device was switched to PDF and a file name set.
+PDF_PRINT_ACTIONS = ("PrintToPDF", "Print")
+PDF_RANGE_NAMES = ("Custom", "PageCustom", "Range")
+PDF_DEVICE_NAMES = ("PDF", "Pdf")
+
+
+def export_pdf_range(hwp, path, first, last):
+    """Print pages first..last of the open document to a PDF file.
+
+    Raises ComError (exit 2) when this Hangul version does not accept the
+    settings; it never falls back to exporting every page.
+    """
+    path = Path(path).resolve()
+    progress(f"export PDF pages {first}-{last} {path.name}")
+    if path.exists():
+        path.unlink()
+    raw, errors = hwp.hwp, []
+    for action in PDF_PRINT_ACTIONS:
+        try:
+            pset = raw.HParameterSet.HPrint
+            raw.HAction.GetDefault(action, pset.HSet)
+            device = range_code = None
+            for name in PDF_DEVICE_NAMES:
+                with contextlib.suppress(Exception):
+                    device = raw.PrintDevice(name)
+                    break
+            for name in PDF_RANGE_NAMES:
+                with contextlib.suppress(Exception):
+                    range_code = raw.PrintRange(name)
+                    break
+            if device is None or range_code is None:
+                errors.append(f"{action}: PDF device or custom range not known")
+                continue
+            pset.Device = device
+            pset.Range = range_code
+            pset.RangeCustom = f"{first}-{last}"
+            pset.FileName = str(path)
+            with contextlib.suppress(Exception):
+                pset.PrinterName = "Hancom PDF"
+            raw.HAction.Execute(action, pset.HSet)
+        except Exception as exc:
+            errors.append(f"{action}: {type(exc).__name__}: {exc}")
+            continue
+        if path.is_file() and path.stat().st_size:
+            return
+        errors.append(f"{action}: no file written")
+    raise ComError("this Hangul version did not export a page range to PDF ("
+                   + "; ".join(errors) + "); convert without --pages to export every "
+                   "page, or print the range from Hangul")
+
+
+def convert_one(hwp, run_dir, src, candidate, fmt, args, tag=""):
+    """Write src as fmt to candidate and check it -> (problems, notes, pages before, after)."""
     problems, notes = [], []
-    with workspace() as run_dir, \
-            hwp_session(args.visible, session_timeout(args, src)) as hwp:
-        if fmt == "PDF":
-            open_document(hwp, src, edit=False)
-            pages = page_count(hwp)
-            export(hwp, candidate, fmt)
-        else:
-            before = snapshot(hwp, src, run_dir / "before.hwpx")
-            open_document(hwp, src, edit=False)
-            export(hwp, candidate, fmt)
-            after = snapshot(hwp, candidate, run_dir / "after.hwpx")
-            pages = after["pages"]
     if fmt == "PDF":
+        open_document(hwp, src, edit=False)
+        before_pages = page_count(hwp)
+        if args.pages:
+            first, last = parse_page_range(args.pages)
+            if before_pages is not None and last > before_pages:
+                raise ComError(f"--pages {args.pages}: {src.name} has {before_pages} page(s)")
+            export_pdf_range(hwp, candidate, first, last)
+            expected = last - first + 1
+        else:
+            export(hwp, candidate, fmt)
+            expected = before_pages
         with open(candidate, "rb") as fh:
-            if fh.read(5) != b"%PDF-":
-                problems.append("output is not a PDF file")
+            data = fh.read()
+        after_pages = None
+        if not data.startswith(b"%PDF-"):
+            problems.append("output is not a PDF file")
+        else:
+            after_pages = pdf_page_count(data)
+            if after_pages is None:
+                notes.append("could not count the PDF's pages; Hangul's layout count is used")
+                after_pages = expected
+            elif args.pages and after_pages != expected:
+                problems.append(f"PDF has {after_pages} page(s), expected {expected} "
+                                f"(--pages {args.pages}); the range was not applied")
     else:
+        before = snapshot(hwp, src, run_dir / f"{tag}before.hwpx")
+        open_document(hwp, src, edit=False)
+        export(hwp, candidate, fmt)
+        progress("reopen")
+        after = snapshot(hwp, candidate, run_dir / f"{tag}after.hwpx")
+        before_pages, after_pages = before["pages"], after["pages"]
         problems += chk.compare_tables(before["tables"], after["tables"])
         if before["text"] != after["text"]:
             problems.append("text changed: " + first_difference(before["text"], after["text"]))
         problems += break_problems(before["breaks"], after["breaks"])
         if fmt == "HWPX":
             problems += chk.check_manifest(str(candidate))
-        notes = page_note(before["pages"], after["pages"])
-    summary = f"convert {src.name} -> {fmt}"
-    if pages is not None:
-        summary += f" ({pages} page(s))"
-    return publish(candidate, out, problems, summary, notes)
+        notes = page_note(before_pages, after_pages)
+    problems += guard(args, before_pages, after_pages)
+    return problems, notes, before_pages, after_pages
+
+
+def convert_jobs(args):
+    """[(src, out, candidate)] for convert, validated before Hangul starts."""
+    files = list(args.file)
+    if args.out and args.outdir:
+        raise ComError("give --out (one file) or --outdir DIR --to FORMAT, not both")
+    if not args.out and not args.outdir:
+        raise ComError("give --out OUT (one file) or --outdir DIR --to hwp|hwpx|pdf")
+    if args.out:
+        if len(files) > 1:
+            raise ComError(f"--out takes one file; for {len(files)} files use "
+                           "--outdir DIR --to hwp|hwpx|pdf")
+        if args.to:
+            raise ComError("--to goes with --outdir; with --out the extension sets the format")
+        args.file = files[0]
+        out_suffix = Path(args.out).suffix.lower()
+    else:
+        if not args.to:
+            raise ComError("--outdir needs --to hwp|hwpx|pdf")
+        out_suffix = "." + args.to
+    if args.pages and out_suffix != ".pdf":
+        raise ComError("--pages A-B selects pages of a PDF export; the output must be .pdf")
+    if args.pages:
+        parse_page_range(args.pages)
+    if args.out:
+        return [resolve_paths(args)]
+    outdir = Path(args.outdir).resolve()
+    jobs, seen = [], {}
+    for name in files:
+        src = Path(name).resolve()
+        if not src.is_file():
+            raise ComError(f"source not found: {src}")
+        if src.suffix.lower() not in (".hwp", ".hwpx"):
+            raise ComError(f"unsupported source type {src.suffix!r} ({src.name}; "
+                           "need .hwp or .hwpx)")
+        out = outdir / (src.stem + out_suffix)
+        if out == src:
+            raise ComError(f"{out} would overwrite its source; choose another --outdir")
+        if out in seen:
+            raise ComError(f"{seen[out].name} and {src.name} would both be written to {out}")
+        if out in {Path(item).resolve() for item in files}:
+            raise ComError(f"{out} would overwrite another source; choose another --outdir")
+        seen[out] = src
+        candidate = out.with_name(out.stem + "_checking" + out.suffix)
+        if candidate.exists():
+            raise ComError(f"{candidate} already exists; move or delete it and rerun")
+        jobs.append((src, out, candidate))
+    return jobs
+
+
+def cmd_convert(args):
+    jobs = convert_jobs(args)
+    if args.out:
+        src, out, candidate = jobs[0]
+        fmt = FORMATS[out.suffix.lower()]
+        with workspace() as run_dir, \
+                hwp_session(args.visible, session_timeout(args, src)) as hwp:
+            problems, notes, _, pages = convert_one(hwp, run_dir, src, candidate, fmt, args)
+        summary = f"convert {src.name} -> {fmt}"
+        if args.pages:
+            summary += f" pages {args.pages}"
+        if pages is not None:
+            summary += f" ({pages} page(s))"
+        return publish(candidate, out, problems, summary, notes, pages)
+    outdir = Path(args.outdir).resolve()
+    outdir.mkdir(parents=True, exist_ok=True)
+    fmt = FORMATS["." + args.to]
+    args.candidates = [candidate for _, _, candidate in jobs]
+    failed = 0
+    with workspace() as run_dir, \
+            hwp_session(args.visible, session_timeout(args, *(src for src, _, _ in jobs))) as hwp:
+        for index, (src, out, candidate) in enumerate(jobs):
+            progress(f"convert {index + 1}/{len(jobs)} {src.name}")
+            before = after = None
+            try:
+                problems, notes, before, after = convert_one(
+                    hwp, run_dir, src, candidate, fmt, args, tag=f"{index}_")
+            except Exception as exc:  # one bad file must not stop the batch
+                problems, notes = [str(exc) if isinstance(exc, ComError)
+                                   else f"{type(exc).__name__}: {exc}"], []
+            for note in notes:
+                print(f"NOTE: {src.name}: {note}")
+            for problem in problems:
+                print(f"PROBLEM: {src.name}: {problem}")
+            if not problems and not retry_file(lambda: os.replace(candidate, out)):
+                problems = [f"{out.name} is locked"]
+            if problems:
+                failed += 1
+                if candidate.exists():
+                    retry_file(candidate.unlink)
+            status = "OK" if not problems else "FAIL " + problems[0]
+            print(f"CONVERT {src} -> {out} pages {before if before is not None else '-'} -> "
+                  f"{after if after is not None else '-'} {status}", flush=True)
+    print(f"convert: {len(jobs) - failed} of {len(jobs)} file(s) OK"
+          + (f", {failed} failed (their outputs left untouched)" if failed else ""))
+    if not failed:
+        RUN["out"] = str(outdir)
+    return 1 if failed else 0
 
 
 def read_pairs(path):
@@ -776,6 +1510,7 @@ def cmd_replace(args):
             f"{key}: expected {expected_fields[key]!r}, got {after['fields'].get(key)!r}"
             for key in changed) if changed else
             f"field list changed: {list(expected_fields)} -> {list(after['fields'])}")
+    problems += guard(args, before["pages"], after["pages"])
     notes = page_note(before["pages"], after["pages"])
     if args.pairs:
         if not problems:
@@ -787,7 +1522,7 @@ def cmd_replace(args):
         summary = f"replace {len(done)} pair(s), {sum(counts)} occurrence(s)"
     else:
         summary = f"replace {args.old!r} -> {args.new!r} ({counts[0]} occurrence(s))"
-    return publish(candidate, out, problems, summary, notes)
+    return publish(candidate, out, problems, summary, notes, after["pages"])
 
 
 def cmd_xml(args):
@@ -808,6 +1543,7 @@ def cmd_xml(args):
             raise ComError(f"{exc} (paragraph numbers, cells, and occurrences as "
                            f"`hwp_com.py info {src.name} --structure` shows them)")
         lines = log.getvalue().strip().splitlines()
+        progress("edit (hwpx_edit)")
         if code or not edited.is_file():
             # A failed check of the XML edit, or nothing to change.
             print("\n".join(line for line in lines if not line.startswith("FAIL ")))
@@ -815,6 +1551,7 @@ def cmd_xml(args):
                 print(f"FAIL verification of the XML edit; {out} left untouched")
             return code
         expected = read_package(edited)
+        progress("reopen")
         open_document(hwp, edited)
         export(hwp, candidate, FORMATS[out.suffix.lower()])
         after = snapshot(hwp, candidate, run_dir / "after.hwpx", fields=True)
@@ -832,13 +1569,14 @@ def cmd_xml(args):
     if have - had or (had - have and args.cmd != "delete-range"):
         problems.append(f"field list changed: {list(before['fields'])} "
                         f"-> {list(after['fields'])}")
+    problems += guard(args, before["pages"], after["pages"])
     summary = next(line for line in lines if line.startswith("OK "))
     summary = summary[3:].split("; verified; saved ")[0]
     notes = [line[6:] for line in lines if line.startswith("NOTE: ")]
     notes.append("the edit was made in an HWPX copy exported by Hangul, which Hangul "
                  f"then reopened and saved as {out.suffix.lower()}")
     return publish(candidate, out, problems, summary,
-                   notes + page_note(before["pages"], after["pages"]))
+                   notes + page_note(before["pages"], after["pages"]), after["pages"])
 
 
 def cmd_fill(args):
@@ -933,12 +1671,13 @@ def cmd_fill(args):
                 problems.append(f"table {target['table']} cell ({target['row']},"
                                 f"{target['col']}): expected {target['text']!r}, got {got!r}")
     problems += break_problems(before["breaks"], after["breaks"])
+    problems += guard(args, before["pages"], after["pages"])
     filled = [f"{key}={value!r}" for key, value in field_targets.items()]
     filled += [f"table {t['table']} cell ({t['row']},{t['col']})"
                + (f" [{t['label']}]" if t["label"] else "") + f"={t['value']!r}"
                for t in cell_targets]
     return publish(candidate, out, problems, "fill " + ", ".join(filled),
-                   notes + page_note(before["pages"], after["pages"]))
+                   notes + page_note(before["pages"], after["pages"]), after["pages"])
 
 
 def build_sample(hwp, path):
@@ -1073,11 +1812,20 @@ def cmd_selftest(args):
     return 1 if failed else 0
 
 
-def main(argv=None):
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
-    if hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+def add_expect_pages(cmd):
+    """--expect-pages for a command that writes a document (one line per command)."""
+    cmd.add_argument("--expect-pages", metavar="N|same",
+                     help="fail verification (exit 1, output untouched) unless the result "
+                          "has N pages, or as many pages as the source with 'same'")
+
+
+def xml_route(cmd):
+    """Route a hwpx_edit command through cmd_xml (Hangul exports, edits, saves)."""
+    add_expect_pages(cmd)
+    cmd.set_defaults(func=cmd_xml)
+
+
+def build_parser():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version",
@@ -1089,6 +1837,15 @@ def main(argv=None):
                         help="seconds before a hidden Hangul is treated as hung (default "
                              f"{DEFAULT_TIMEOUT} plus {TIMEOUT_PER_MB} per MB of the "
                              "files; 0 = wait forever)")
+    common.add_argument("--done-file", metavar="PATH",
+                        help="when the command ends (also on failure or timeout), write the "
+                             "final RESULT line to PATH (atomically)")
+    common.add_argument("--log", metavar="PATH", help="also write all output to PATH")
+    common.add_argument("--quiet", action="store_true",
+                        help="no PROGRESS lines on stderr")
+    common.add_argument("--kill-stale", action="store_true",
+                        help="first end Hwp.exe processes that earlier runs of this tool "
+                             "started and left behind (never any other Hwp.exe)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def output(cmd):
@@ -1104,12 +1861,18 @@ def main(argv=None):
     cmd.add_argument("--cells", action="store_true", help="also list every table cell's text")
     cmd.add_argument("--structure", action="store_true",
                      help="also list every paragraph with its location")
+    cmd.add_argument("--merge-cells", action="store_true",
+                     help="with --structure: print a table cell's paragraphs on one line, "
+                          "joined with ' | '")
     cmd.add_argument("--breaks", action="store_true", help="also list forced page breaks")
     cmd.add_argument("--find", metavar="TEXT", help="also number the occurrences of TEXT")
     cmd.set_defaults(func=cmd_info)
     cmd = sub.add_parser("pages", parents=[common],
                          help="first line and character count of every page")
     cmd.add_argument("file")
+    cmd.add_argument("--range", metavar="A-B", help="only pages A to B (from 1)")
+    cmd.add_argument("--tsv", action="store_true",
+                     help="print PAGE<TAB>CHARS<TAB>FIRST LINE per page, nothing else")
     cmd.set_defaults(func=cmd_pages)
     cmd = sub.add_parser("layout-diff", parents=[common],
                          help="compare pages, text, and forced breaks of two files")
@@ -1117,10 +1880,39 @@ def main(argv=None):
     cmd.add_argument("after")
     cmd.add_argument("--limit", type=int, default=40,
                      help="lines shown per list (default 40; 0 = all)")
+    cmd.add_argument("--raw", action="store_true",
+                     help="FIRST-DIVERGENCE compares page starts exactly (default: ignore "
+                          "bullets and whitespace)")
+    cmd.add_argument("--render-changed", metavar="DIR",
+                     help="write PNGs of the first divergent pages of both files and "
+                          "contact_sheet.png (before | after per row) to DIR")
+    cmd.add_argument("--render-limit", type=int, default=6,
+                     help="pages rendered with --render-changed (default 6)")
+    cmd.add_argument("--render-dpi", type=int, default=72,
+                     help="resolution of --render-changed images (default 72)")
     cmd.set_defaults(func=cmd_layout_diff)
-    cmd = sub.add_parser("convert", parents=[common], help="HWP <-> HWPX, or to PDF")
+    cmd = sub.add_parser("render", parents=[common], help="page images as PNG")
     cmd.add_argument("file")
-    cmd.add_argument("--out", required=True)
+    which = cmd.add_mutually_exclusive_group(required=True)
+    which.add_argument("--page", metavar="N", help="one page (from 1)")
+    which.add_argument("--pages", metavar="A-B", help="pages A to B (with --outdir)")
+    where = cmd.add_mutually_exclusive_group(required=True)
+    where.add_argument("--out", metavar="PNG", help="output file (one page)")
+    where.add_argument("--outdir", metavar="DIR", help="output folder: STEM_pN.png per page")
+    cmd.add_argument("--dpi", type=int, default=150, help="resolution (default 150)")
+    cmd.add_argument("--clip", metavar="X0,Y0,X1,Y1",
+                     help="crop to this box, in mm from the page's top-left corner")
+    cmd.set_defaults(func=cmd_render)
+    cmd = sub.add_parser("convert", parents=[common],
+                         help="HWP <-> HWPX, or to PDF; one file or many")
+    cmd.add_argument("file", nargs="+", metavar="FILE")
+    cmd.add_argument("--out", help="output file (one FILE); the extension sets the format")
+    cmd.add_argument("--outdir", metavar="DIR",
+                     help="output folder for one or more files: DIR/STEM.EXT (needs --to)")
+    cmd.add_argument("--to", choices=("hwp", "hwpx", "pdf"), help="format with --outdir")
+    cmd.add_argument("--pages", metavar="A-B",
+                     help="PDF output only: print pages A to B (from 1) to the PDF")
+    add_expect_pages(cmd)
     cmd.set_defaults(func=cmd_convert)
     cmd = sub.add_parser("replace", parents=[common],
                          help="replace text: everywhere, from a list, or at one place")
@@ -1133,6 +1925,7 @@ def main(argv=None):
                      help="with --pairs: apply the rest when some OLD is not found")
     hwpx_edit.add_replace_selectors(cmd)
     output(cmd)
+    add_expect_pages(cmd)
     cmd.set_defaults(func=cmd_replace)
     cmd = sub.add_parser("fill", parents=[common],
                          help="fill fields, or empty table cells by label or address")
@@ -1144,31 +1937,114 @@ def main(argv=None):
     cmd.add_argument("--cell", action="append", default=[], metavar="TABLE:ROW:COL=VALUE",
                      help="fill a cell by address (repeatable)")
     output(cmd)
+    add_expect_pages(cmd)
     cmd.set_defaults(func=cmd_fill)
     hwpx_edit.add_commands(sub, [common], only=XML_COMMANDS)
     for name in XML_COMMANDS:
-        sub.choices[name].set_defaults(func=cmd_xml)
+        if name in sub.choices:  # names hwpx_edit.py does not define yet are skipped
+            xml_route(sub.choices[name])
     cmd = sub.add_parser("selftest", parents=[common],
                          help="build a sample document and run every command on it")
     cmd.add_argument("--keep", action="store_true", help="keep the test files")
     cmd.set_defaults(func=cmd_selftest)
-    args, extra = parser.parse_known_args(argv)
-    if extra and args.cmd == "fill" and not any(item.startswith("-") for item in extra):
-        args.pairs += extra  # older argparse: NAME=VALUE given after an option
-    elif extra:
-        parser.error("unrecognized arguments: " + " ".join(extra))
+    return parser
+
+
+def validate(args):
+    """Argument checks that need no Hangul (run before it is launched)."""
     try:
-        return args.func(args)
-    except ComError as exc:
-        print("ERROR:", exc)
-        return 2
-    except Exception as exc:
-        print(f"ERROR: {type(exc).__name__}: {exc}")
-        return 2
+        page_guard(getattr(args, "expect_pages", None), 1, 1)
+    except ValueError as exc:
+        raise ComError(str(exc))
+    try:
+        if getattr(args, "clip", None):
+            parse_clip(args.clip)
+        if args.cmd == "render":
+            parse_page_range(args.pages or args.page)
+            if args.dpi <= 0 or args.dpi > 1200:
+                raise ValueError("--dpi must be between 1 and 1200")
+        if args.cmd == "pages" and args.range:
+            parse_page_range(args.range)
+        if args.cmd == "convert" and args.pages:
+            parse_page_range(args.pages)
+        if args.cmd == "layout-diff" and args.render_changed:
+            if args.render_limit < 1 or not 0 < args.render_dpi <= 1200:
+                raise ValueError("--render-limit must be at least 1 and --render-dpi "
+                                 "between 1 and 1200")
+    except ValueError as exc:
+        raise ComError(str(exc))
+
+
+def prescan(argv):
+    """cmd, --done-file, --log, --quiet from raw argv (for argparse errors)."""
+    found = {"cmd": None, "done_file": None, "quiet": "--quiet" in argv}
+    for index, item in enumerate(argv):
+        if found["cmd"] is None and not item.startswith("-"):
+            found["cmd"] = item
+        if item == "--done-file" and index + 1 < len(argv):
+            found["done_file"] = argv[index + 1]
+        elif item.startswith("--done-file="):
+            found["done_file"] = item.split("=", 1)[1]
+    return found
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    argv = sys.argv[1:] if argv is None else [str(item) for item in argv]
+    saved = dict(RUN, pids=list(RUN["pids"]))  # selftest calls main() again
+    now = time.monotonic()
+    RUN.update(cmd=None, start=None, quiet=True, done_file=None, log=None, pages=None,
+               out=None, pids=[], last=now, stage="")
+    streams, log = (sys.stdout, sys.stderr), None
+    try:
+        parser = build_parser()
+        try:
+            args, extra = parser.parse_known_args(argv)
+            if extra and args.cmd == "fill" and not any(item.startswith("-") for item in extra):
+                args.pairs += extra  # older argparse: NAME=VALUE given after an option
+            elif extra:
+                parser.error("unrecognized arguments: " + " ".join(extra))
+        except SystemExit as exc:
+            if exc.code not in (0, None):
+                pre = prescan(argv)
+                RUN.update(cmd=pre["cmd"], done_file=pre["done_file"])
+                finish(2)
+            raise
+        RUN.update(cmd=args.cmd, start=now, quiet=args.quiet, done_file=args.done_file)
+        if args.log:
+            log = open(args.log, "w", encoding="utf-8", newline="")
+            RUN["log"] = log
+            sys.stdout, sys.stderr = Tee(sys.stdout, log), Tee(sys.stderr, log)
+        progress(f"start {args.cmd}")
+        try:
+            validate(args)
+            if args.kill_stale:
+                kill_stale()
+            code = args.func(args)
+        except ComError as exc:
+            print("ERROR:", exc)
+            code = 2
+        except Exception as exc:
+            print(f"ERROR: {type(exc).__name__}: {exc}")
+            code = 2
+        finally:
+            for candidate in [getattr(args, "candidate", None)] + list(
+                    getattr(args, "candidates", [])):
+                if candidate and candidate.exists():
+                    retry_file(candidate.unlink)
+        code = code if isinstance(code, int) else 2
+        progress(f"end exit={code}")
+        finish(code)
+        return code
     finally:
-        candidate = getattr(args, "candidate", None)
-        if candidate and candidate.exists():
-            retry_file(candidate.unlink)
+        sys.stdout.flush()
+        sys.stdout, sys.stderr = streams
+        if log:
+            log.close()
+        RUN.update(saved)
 
 
 if __name__ == "__main__":
