@@ -29,8 +29,6 @@ import struct
 import sys
 import zlib
 
-import olefile
-
 EXTENDED = {1, 2, 3, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23}
 INLINE = {4, 5, 6, 7, 8, 9, 19, 20}
 LINE_BREAK_MARK = "\u23ce"  # ⏎
@@ -101,9 +99,22 @@ def records(raw):
         pos += size
 
 
+def read_version():
+    """Content of the VERSION file next to scripts/, or 'unknown'."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "VERSION")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
 def section_streams(path):
     """Decompressed BodyText section streams in numeric order, or None when the
     document is password-protected (only its preview text is readable)."""
+    import olefile  # lazy: --help/--version work without it
     with olefile.OleFileIO(path) as ole:
         header = ole.openstream("FileHeader").read()
         if not header.startswith(b"HWP Document File"):
@@ -213,8 +224,13 @@ def structure_lines(path, labels=True):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version="hwp-control " + read_version())
     ap.add_argument("file")
     ap.add_argument("--structure", action="store_true",
                     help="one line per paragraph, prefixed with its location")
@@ -222,8 +238,6 @@ def main():
                     help="one line per paragraph; forced line breaks shown as \u23ce")
     ap.add_argument("--out", help="write joined text as UTF-8 and verify round-trip")
     args = ap.parse_args()
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace")
     if args.structure or args.mark_breaks:
         sections = ["".join(line + "\n" for line in lines)
                     for lines in structure_lines(args.file, args.structure)]

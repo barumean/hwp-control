@@ -1074,8 +1074,14 @@ def cmd_selftest(args):
 
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version",
+                        version="hwp-control " + hwpx_edit.lib.read_version(__file__))
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--visible", action="store_true",
                         help="show the Hangul window (to see a blocking dialog)")
@@ -1151,8 +1157,6 @@ def main(argv=None):
         args.pairs += extra  # older argparse: NAME=VALUE given after an option
     elif extra:
         parser.error("unrecognized arguments: " + " ".join(extra))
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return args.func(args)
     except ComError as exc:

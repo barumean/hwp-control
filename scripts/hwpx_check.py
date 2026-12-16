@@ -516,14 +516,26 @@ def check_manifest(path):
 
 
 def main(argv):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if "--version" in argv[1:2]:
+        import os
+        try:
+            with open(os.path.join(os.path.dirname(os.path.dirname(
+                    os.path.abspath(__file__))), "VERSION"), encoding="utf-8") as fh:
+                version = fh.read().strip() or "unknown"
+        except OSError:
+            version = "unknown"
+        print("hwp-control " + version)
+        return 0
     flags = [arg for arg in argv[1:] if arg.startswith("--")]
     args = [arg for arg in argv[1:] if not arg.startswith("--")]
     if len(args) < 2:
         print(__doc__)
         return 2
     cmd, path = args[0], args[1]
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace")
     if cmd == "text":
         if "--structure" in flags or "--mark-breaks" in flags:
             lines = structure_lines(section_roots(path), "--structure" in flags)

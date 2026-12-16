@@ -59,15 +59,12 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwpx_check as chk
+import hwpx_lib as lib
+from hwpx_lib import serialize, strip_layout, write_package  # noqa: F401  (re-exported)
 
 HP = chk.HP
 WIDTH_TOL = 30
-NAMESPACES = {
-    "hh": "http://www.hancom.co.kr/hwpml/2011/head",
-    "hc": "http://www.hancom.co.kr/hwpml/2011/core",
-    "hp": "http://www.hancom.co.kr/hwpml/2011/paragraph",
-    "hs": "http://www.hancom.co.kr/hwpml/2011/section",
-}
+NAMESPACES = lib.NS
 
 
 class EditError(Exception):
@@ -152,13 +149,6 @@ def replace_in_segment(slots, old, new, only=None):
     return len(hits)
 
 
-def strip_layout(node):
-    """Drop cached line layout (hp:linesegarray); Hangul rebuilds it on open."""
-    for para in node.iter(HP + "p"):
-        for seg in para.findall(HP + "linesegarray"):
-            para.remove(seg)
-
-
 def replace_in_cell(tc, old, new):
     """Replace every occurrence in the cell's own paragraphs (nested tables excluded)."""
     count = 0
@@ -217,21 +207,6 @@ def scale_width(tbl, target):
     return current
 
 
-def serialize(root):
-    for prefix, uri in NAMESPACES.items():
-        ET.register_namespace(prefix, uri)
-    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
-
-
-def write_package(src, dst, edited):
-    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
-        for item in zin.infolist():
-            data = edited.get(item.filename)
-            if data is None:
-                data = zin.read(item.filename)
-            zout.writestr(item, data)
-
-
 def split_pair(item):
     name, sep, value = item.partition("=")
     if not sep or not name:
@@ -245,14 +220,7 @@ def squash(text):
 
 def table_cells(tbl):
     """The table's own cells as (tc, row, col, rowSpan, colSpan)."""
-    cells = []
-    for tr in tbl.findall(HP + "tr"):
-        for tc in tr.findall(HP + "tc"):
-            addr, span = tc.find(HP + "cellAddr"), tc.find(HP + "cellSpan")
-            if addr is not None and span is not None:
-                cells.append((tc, int(addr.get("rowAddr")), int(addr.get("colAddr")),
-                              int(span.get("rowSpan")), int(span.get("colSpan"))))
-    return cells
+    return [(c.tc, c.row, c.col, c.row_span, c.col_span) for c in lib.table_cells(tbl)]
 
 
 def find_label(tables, label):
@@ -964,6 +932,8 @@ def add_commands(sub, common=(), only=None):
 def build_parser():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version",
+                        version="hwp-control " + lib.read_version(__file__))
     add_commands(parser.add_subparsers(dest="cmd", required=True))
     return parser
 
@@ -978,9 +948,11 @@ def parse(parser, argv):
 
 
 def main(argv=None):
-    args = parse(build_parser(), argv)
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    args = parse(build_parser(), argv)
     try:
         return run(args)
     except EditError as exc:
