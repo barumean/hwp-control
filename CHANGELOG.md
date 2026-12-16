@@ -67,6 +67,33 @@ statically only (`py_compile`, `--help`, unit checks of the pure helpers in
 - W47 batch `convert`: **partial**; argument rules verified, the one-session batch run is statically verified only.
 - W60 selftest: **partial**; 16 steps added (42 in total) with the labels the work order names, `build_sample` now builds a 3×3 table; written and `py_compile`d but never run. Not covered: a sample with a real caption (`renumber (hwp)` restarts at paragraph @0 in a document without captions).
 
+**Verified live** afterwards on Windows 11, Hangul 9.6.1.11564 (supersedes the
+"statically only" notes above for what the selftest exercises):
+
+- `python -B scripts/hwp_com.py selftest` → `SELFTEST: 42/42 passed`, exit 0;
+  `verify_improvements.py --live` → `pass=65 fail=0` (W60.a PASS). This covers
+  batch convert, `--expect-pages` (pass and guard failure), `--done-file`,
+  `rebuild`, `render`, `pages --range --tsv`, `FIRST-DIVERGENCE`, and the XML
+  route on `.hwp` for `replace --pairs` counts, `set-cell`, `delete-row`,
+  `col-width`, `cell-margin`, `insert-before`, `renumber`. A Hwp.exe the user had
+  open was reported (`NOTE: … already running`) and left untouched.
+- W16: `CreatePageImage` `pgno` is **0-based** — verified live: `render --page 1`
+  produced page 1.
+- W43: **done**. The working method is the `PrintToPDF` action (fallback
+  `Print`) on `HParameterSet.HPrint` with `Device = PrintDevice("PDF")` (3),
+  `Range = PrintRange("Custom")` (4), `RangeCustom = "A-B"` and the item
+  **`filename`** (lower case: the generated COM wrapper is case-sensitive and has
+  no `FileName`, which was the cause of the first live failure). No dialog, no
+  printer change needed; PDFs of ranges `2-2`, `1-2`, `1` of a 2-page document
+  had 1, 2, 1 pages. `convert` still checks the PDF's page count and fails
+  (exit 1) if the range was not applied; an unsupported version exits 2.
+- Selftest fixes found live: the `pages --range --tsv` check now looks for a
+  line starting `2<TAB>` (the output may begin with a `NOTE:` line), and the
+  cleanup removes sub-folders (the `--outdir` batch folder) instead of failing
+  with "directory not empty".
+- Still statically only: the watchdog/timeout path (exit 3), `--kill-stale`
+  and killing a recorded PID after a failed quit (no hang occurred).
+
 Run on Windows with Hangul to complete the verification:
 
 ```

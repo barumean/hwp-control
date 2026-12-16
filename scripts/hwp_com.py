@@ -1241,9 +1241,13 @@ def cmd_layout_diff(args):
 # --- convert ---------------------------------------------------------------
 
 # Candidate names for the print-to-PDF route with a custom page range. Hangul
-# converts these names to its own codes (PrintRange()/PrintDevice()); which
-# names and which action the installed version accepts must be probed LIVE.
-# Nothing is printed unless the device was switched to PDF and a file name set.
+# converts these names to its own codes (PrintRange()/PrintDevice()).
+# Verified live on Hangul 9.6.1.11564: PrintToPDF (and Print) with
+# Device=PrintDevice("PDF") (3), Range=PrintRange("Custom") (4), RangeCustom
+# "A-B" and the item `filename` (lower case; the generated COM wrapper is
+# case-sensitive, `FileName` does not exist) writes exactly pages A..B with no
+# dialog. Nothing is printed unless the device was switched to PDF and a file
+# name set.
 PDF_PRINT_ACTIONS = ("PrintToPDF", "Print")
 PDF_RANGE_NAMES = ("Custom", "PageCustom", "Range")
 PDF_DEVICE_NAMES = ("PDF", "Pdf")
@@ -1279,15 +1283,15 @@ def export_pdf_range(hwp, path, first, last):
             pset.Device = device
             pset.Range = range_code
             pset.RangeCustom = f"{first}-{last}"
-            pset.FileName = str(path)
-            with contextlib.suppress(Exception):
-                pset.PrinterName = "Hancom PDF"
+            pset.filename = str(path)
             raw.HAction.Execute(action, pset.HSet)
         except Exception as exc:
             errors.append(f"{action}: {type(exc).__name__}: {exc}")
             continue
-        if path.is_file() and path.stat().st_size:
-            return
+        for _ in range(20):  # the PDF printer may finish the file a moment later
+            if path.is_file() and path.stat().st_size:
+                return
+            time.sleep(0.5)
         errors.append(f"{action}: no file written")
     raise ComError("this Hangul version did not export a page range to PDF ("
                    + "; ".join(errors) + "); convert without --pages to export every "
@@ -1962,7 +1966,8 @@ def cmd_selftest(args):
              ["convert", added, "--out", work / "page1.pdf", "--pages", "1-1"],
              lambda out: (work / "page1.pdf").is_file())
         step("pages --range --tsv", com, ["pages", added, "--range", "2-2", "--tsv"],
-             lambda out: out.strip().startswith("2\t") and "새 문단" in out)
+             lambda out: any(line.startswith("2\t") and "새 문단" in line
+                             for line in out.splitlines()))
         step("layout-diff first divergence", com, ["layout-diff", sample, added],
              lambda out: "FIRST-DIVERGENCE page=2" in out, expect=1)
         png = work / "page1.png"
@@ -1978,9 +1983,13 @@ def cmd_selftest(args):
     if failed or args.keep:
         print(f"files kept in {work}")
     else:
-        for item in work.iterdir():
-            retry_file(item.unlink)
-        retry_file(work.rmdir)
+        for item in work.iterdir():  # files, and folders such as --outdir batch
+            retry_file(lambda item=item: shutil.rmtree(item) if item.is_dir()
+                       else item.unlink())
+        with contextlib.suppress(OSError):
+            retry_file(work.rmdir)
+        if work.exists():
+            print(f"NOTE: could not remove {work}; delete it by hand")
     print(f"SELFTEST: {passed}/{len(results)} passed"
           + (f"; failed: {', '.join(failed)}" if failed else ""))
     return 1 if failed else 0
