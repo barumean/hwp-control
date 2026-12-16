@@ -1,7 +1,8 @@
 """Read HWP 5.0 body text without Hangul — needs `olefile` (pip install olefile).
 
 Run from any working directory:
-    python hwp_text.py FILE.hwp [--structure] [--mark-breaks] [--out OUT.txt]
+    python hwp_text.py FILE.hwp [--structure [--merge-cells]] [--mark-breaks]
+                       [--out OUT.txt]
 
 Sections are returned in numeric order (Section2 before Section10). Tabs stay
 tab characters and each paragraph ends with a newline. Consecutive literal code
@@ -20,11 +21,14 @@ row, column from 0, tables counted in document order), `[@12 caption table 3]`,
 break before that paragraph. Automatic numbers (caption and footnote numbers)
 are shown with the value stored in the file. Lines come in record order: a
 paragraph first, then the cells, captions, headers and notes anchored in it.
+`--merge-cells` (with --structure) prints a multi-paragraph table cell once:
+consecutive lines of the same cell joined with ` | `.
 
 Adapted from jkf87/hwp-mcp (https://github.com/jkf87/hwp-mcp, MIT),
 src/tools/hwp_reader.py. See NOTICE.md.
 """
 import argparse
+import re
 import struct
 import sys
 import zlib
@@ -223,6 +227,22 @@ def structure_lines(path, labels=True):
     return sections
 
 
+CELL_LINE = re.compile(r"^\[([^\]]* table \d+ \(\d+,\d+\))\] ?(.*)$", re.S)
+
+
+def merge_cell_lines(lines):
+    """Join consecutive `[… table T (r,c)] text` lines of the same cell with ` | `."""
+    out, last = [], None
+    for line in lines:
+        match = CELL_LINE.match(line)
+        if match and last is not None and match.group(1) == last:
+            out[-1] += " | " + match.group(2)
+            continue
+        out.append(line)
+        last = match.group(1) if match else None
+    return out
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -236,10 +256,15 @@ def main():
                     help="one line per paragraph, prefixed with its location")
     ap.add_argument("--mark-breaks", action="store_true",
                     help="one line per paragraph; forced line breaks shown as \u23ce")
+    ap.add_argument("--merge-cells", action="store_true",
+                    help="with --structure: one line per table cell, paragraphs joined "
+                         "with ' | '")
     ap.add_argument("--out", help="write joined text as UTF-8 and verify round-trip")
     args = ap.parse_args()
     if args.structure or args.mark_breaks:
-        sections = ["".join(line + "\n" for line in lines)
+        sections = ["".join(line + "\n" for line in (
+                        merge_cell_lines(lines) if args.merge_cells and args.structure
+                        else lines))
                     for lines in structure_lines(args.file, args.structure)]
     else:
         sections = read_hwp_text(args.file)
