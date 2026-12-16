@@ -13,6 +13,14 @@ Run from any working directory:
     python hwpx_edit.py insert-after FILE.hwpx ANCHOR TEXT [--like PARAGRAPH]
     python hwpx_edit.py join         FILE.hwpx PARAGRAPH [--sep TEXT] [--line-breaks]
     python hwpx_edit.py page-break   FILE.hwpx PARAGRAPH (--on | --off)
+    python hwpx_edit.py insert-before FILE.hwpx ANCHOR TEXT [--like PARAGRAPH]
+    python hwpx_edit.py replace-batch FILE.hwpx --pairs PAIRS.tsv
+    python hwpx_edit.py set-cell     FILE.hwpx T:R:C NEW --expect OLD [--loose] [--collapse]
+    python hwpx_edit.py delete-row   FILE.hwpx --table T --row R [--count N]
+    python hwpx_edit.py col-width    FILE.hwpx --table T --col C (--hu N | --mm X)
+                                     --take-from C2 [--force]
+    python hwpx_edit.py cell-margin  FILE.hwpx --table T [--left N] [--right N]
+                                     [--top N] [--bottom N] [--mm] [--cells]
 Every command takes --out OUT.hwpx (default FILE_edited.hwpx) or --in-place.
 
 `replace` matches text across run boundaries (a word split by formatting) and
@@ -42,6 +50,24 @@ next paragraph into PARAGRAPH, or with `--line-breaks` removes the forced line
 breaks (Shift+Enter) inside it. `page-break` sets or clears the forced page
 break before a paragraph. A forced page break belongs to its paragraph: it
 moves or disappears with it, and the command says so in a NOTE.
+`insert-before` mirrors `insert-after` (not before a section's first
+paragraph); the anchor keeps its forced break.
+
+`replace-batch` reads UTF-8 lines `OLD<TAB>NEW[<TAB>COUNT[<TAB>SCOPE]]`
+(blank lines ignored). COUNT is the exact number of occurrences expected
+(empty or `*` = at least one); SCOPE is `all` (default), `cell T:R:C` (that
+cell's own paragraphs) or `@N` (body paragraph N with everything nested in it).
+Pairs apply top to bottom, each counted on the text left by the earlier ones,
+with the matching rules of `replace`. Any mismatch prints one `ERROR: line n:`
+per bad line, writes nothing, exit 2; success prints one `PAIR n:` line each.
+`set-cell` rewrites a plain-text cell's whole text when it equals `--expect`
+(`--loose`: whitespace ignored; `--collapse`: drop extra paragraphs); `\\n` in
+NEW is a forced line break. `delete-row` removes table rows, shrinking merged
+cells that reach into them (a merged cell starting in them must go entirely).
+`col-width` sets one column and takes the difference from `--take-from`, so the
+table width stays. `cell-margin` sets the table's inner margin (`hp:inMargin`),
+or with `--cells` every cell's own margin (`hasMargin=1`), and NOTEs when it has
+no visible effect, leaves a column narrow, or makes rows taller.
 
 Never modifies the source unless --in-place is given (use that only on a
 working copy). The edit is written to a temp file, reopened, and verified
@@ -271,32 +297,67 @@ def neighbor(cells, label_cell, below):
 def set_cell_text(tc, value, where):
     """Put value into an empty cell, keeping the cell's own character shape."""
     paras = list(chk.top_paragraphs(tc))
+    blocking = blocking_children(paras)
+    if blocking:
+        raise EditError(f"{where} holds an object or a field ({', '.join(blocking)}), "
+                        "not plain empty space; fill a field by its name with "
+                        "hwp_com.py fill, or edit the cell in Hangul (set-cell refuses "
+                        "such cells too; for a plain-text cell use: set-cell "
+                        "TABLE:ROW:COL NEW --expect OLD)")
+    existing = chk.block_text(tc, tables=False)
+    if existing.strip():
+        raise EditError(f"{where} already contains {existing!r}; to change existing text "
+                        "use: replace --cell TABLE:ROW:COL OLD NEW, or set-cell "
+                        "TABLE:ROW:COL NEW --expect OLD")
+    run = paras[0].find(HP + "run") if paras else None
+    if run is None:
+        raise EditError(f"{where} has no text run to fill")
+    fill_run(run, value)
+    for seg in paras[0].findall(HP + "linesegarray"):
+        paras[0].remove(seg)
+
+
+def blocking_children(paras):
+    """`hp:<name>` of every element that makes a paragraph more than plain text runs."""
+    names = []
+
+    def note(node):
+        name = "hp:" + node.tag.rsplit("}", 1)[-1]
+        if name not in names:
+            names.append(name)
+
     for para in paras:
         for node in para:
             if node.tag == HP + "linesegarray":
                 continue
-            if node.tag != HP + "run" or any(child.tag != HP + "t" for child in node):
-                raise EditError(f"{where} holds an object or a field (table, picture, 누름틀), "
-                                "not plain empty space; fill a field by its name with "
-                                "hwp_com.py fill, or edit the cell in Hangul")
-    existing = chk.block_text(tc, tables=False)
-    if existing.strip():
-        raise EditError(f"{where} already contains {existing!r}; to change existing text "
-                        "use: replace --cell TABLE:ROW:COL OLD NEW")
-    run = paras[0].find(HP + "run") if paras else None
-    if run is None:
-        raise EditError(f"{where} has no text run to fill")
-    t = run.find(HP + "t")
-    if t is None:
-        t = ET.SubElement(run, HP + "t")
-    for child in list(t):
-        t.remove(child)
+            if node.tag != HP + "run":
+                note(node)
+                continue
+            for child in node:
+                if child.tag == HP + "t":
+                    continue
+                if child.tag == HP + "ctrl" and len(child):
+                    for inner in child:
+                        note(inner)
+                else:
+                    note(child)
+    return names
+
+
+def fill_run(run, value):
+    """Make `run` hold exactly `value` (\\n -> hp:lineBreak) in one hp:t."""
+    texts = run.findall(HP + "t")
+    at = list(run).index(texts[0]) if texts else len(run)
+    for t in texts:
+        run.remove(t)
+    t = ET.Element(HP + "t")
+    run.insert(at, t)
     lines = value.split("\n")
     t.text = lines[0]
     for line in lines[1:]:
         ET.SubElement(t, HP + "lineBreak").tail = line
-    for seg in paras[0].findall(HP + "linesegarray"):
-        paras[0].remove(seg)
+
+
 
 
 def fill(src, out, right=(), below=(), cells=()):
@@ -370,8 +431,30 @@ def save_verified(src, out, roots, names, expected_specs, summary, check=None):
     return publish(src, out, roots, names, diffs, summary)
 
 
-def publish(src, out, roots, names, diffs, summary, notes=()):
-    """Shared tail: temp package -> manifest check -> diffs(tmp) -> replace out."""
+OBJECT_TAGS = ("tbl tc pic equation ole container rect ellipse line arc polygon curve "
+               "connectLine textart video chart autoNum newNum fieldBegin footNote endNote "
+               "header footer").split()
+
+
+def object_delta(nodes, sign=-1):
+    """{tag: sign * count} of the inventory objects in nodes (each node included)."""
+    wanted = {HP + tag: tag for tag in OBJECT_TAGS}
+    delta = {}
+    for node in nodes:
+        for elem in node.iter():
+            tag = wanted.get(elem.tag)
+            if tag:
+                delta[tag] = delta.get(tag, 0) + sign
+    return delta
+
+
+def publish(src, out, roots, names, diffs, summary, notes=(), delta=None):
+    """Shared tail: temp package -> manifest check -> diffs(tmp) -> replace out.
+
+    `delta` is the object-inventory change the edit is expected to make
+    ({tag: +-n}; None or {} = no change). It is the hook for the W14 inventory
+    check: compare inventory(src) + delta with inventory(tmp) next to diffs(tmp).
+    """
     edited = {name: serialize(root) for name, root in roots if name in names}
     tmp_fd, tmp = tempfile.mkstemp(prefix=".hwpx_edit_", suffix=".hwpx",
                                    dir=os.path.dirname(out))
@@ -642,7 +725,7 @@ def break_notes(blocks, start, end, what):
             if blocks[index]["page"] or blocks[index]["column"]]
 
 
-def finish(src, out, roots, blocks, expected, summary, notes=(), touched=None):
+def finish(src, out, roots, blocks, expected, summary, notes=(), touched=None, delta=None):
     """Save a paragraph edit; `touched` are the blocks whose sections changed."""
     names = {block["part"] for block in (blocks if touched is None else touched)}
     for name, root in roots:
@@ -652,7 +735,7 @@ def finish(src, out, roots, blocks, expected, summary, notes=(), touched=None):
     def diffs(tmp):
         return block_diffs(expected, load_model(tmp)[1])
 
-    return publish(src, out, roots, names, diffs, summary, notes)
+    return publish(src, out, roots, names, diffs, summary, notes, delta)
 
 
 def delete_range_cmd(args, src, out):
@@ -703,12 +786,24 @@ def last_char_shape(para):
 
 
 def insert_after_cmd(args, src, out):
+    return insert_paragraphs(args, src, out, before=False)
+
+
+def insert_before_cmd(args, src, out):
+    return insert_paragraphs(args, src, out, before=True)
+
+
+def insert_paragraphs(args, src, out, before):
     roots, blocks = load_model(src)
     index = find_para(blocks, args.anchor)
+    anchor = blocks[index]
+    if before and any(True for _ in anchor["para"].iter(HP + "secPr")):
+        raise EditError(f"paragraph @{index} is the first paragraph of a section and carries "
+                        "its page settings; nothing can be inserted before it (use "
+                        "insert-after on it, or insert-before the next paragraph)")
     model = blocks[find_para(blocks, args.like)] if args.like else blocks[index]
     lines = args.text.replace("\r\n", "\n").split("\n")
-    anchor = blocks[index]
-    position = list(anchor["root"]).index(anchor["para"]) + 1
+    position = list(anchor["root"]).index(anchor["para"]) + (0 if before else 1)
     for offset, line in enumerate(lines):
         para = ET.Element(HP + "p", dict(model["para"].attrib))
         if para.get("id") is not None:
@@ -721,10 +816,17 @@ def insert_after_cmd(args, src, out):
         anchor["root"].insert(position + offset, para)
     added = [{"own": line, "nested": [], "specs": [], "page": False, "column": False}
              for line in lines]
-    expected = ([plain(block) for block in blocks[:index + 1]] + added
-                + [plain(block) for block in blocks[index + 1:]])
-    summary = f"insert {len(lines)} paragraph(s) after {show(blocks, index)}"
-    return finish(src, out, roots, blocks, expected, summary, touched=[anchor])
+    cut = index if before else index + 1
+    expected = ([plain(block) for block in blocks[:cut]] + added
+                + [plain(block) for block in blocks[cut:]])
+    notes = []
+    if before and (anchor["page"] or anchor["column"]):
+        notes.append(f"paragraph {show(blocks, index)} keeps its forced "
+                     f"{'page' if anchor['page'] else 'column'} break; the new paragraph(s) "
+                     "stay before the break (end of the previous page)")
+    summary = (f"insert {len(lines)} paragraph(s) {'before' if before else 'after'} "
+               f"{show(blocks, index)}")
+    return finish(src, out, roots, blocks, expected, summary, notes, touched=[anchor], delta={})
 
 
 def join_cmd(args, src, out):
@@ -817,6 +919,584 @@ def width_cmd(args, src, out):
     return save_verified(src, out, roots, {name}, before_specs, summary, width_ok)
 
 
+HU_PER_MM = 7200 / 25.4
+MIN_COLUMN = 283          # 1 mm
+NARROW_TEXT = 3969        # 14 mm
+
+
+def mm(hu):
+    return f"{hu / HU_PER_MM:.1f}"
+
+
+def part_of(roots):
+    """{id(paragraph): part name} for every hp:p of the document."""
+    return {id(para): name for name, root in roots for para in root.iter(HP + "p")}
+
+
+def own_texts(roots):
+    """Own text of every hp:p in document order (one item per paragraph element)."""
+    return [own_text(para) for _, root in roots for para in root.iter(HP + "p")]
+
+
+def parse_cell_address(text, what="TABLE:ROW:COL"):
+    try:
+        tindex, row, col = (int(part) for part in text.strip().split(":"))
+    except ValueError:
+        raise EditError(f"expected {what}, got {text!r}")
+    return tindex, row, col
+
+
+def table_publish(src, out, roots, name, expected_specs, summary, check=None, notes=(),
+                  delta=None):
+    """Save a table edit: tables as expected_specs, other text unchanged, check(tmp_roots)."""
+    before_body = nontable_text(load_sections(src))
+
+    def diffs(tmp):
+        tmp_roots = load_sections(tmp)
+        found = chk.compare_tables(expected_specs, chk.table_specs(tmp))
+        if nontable_text(tmp_roots) != before_body:
+            found.append("body text outside tables changed")
+        if check:
+            found.extend(check(tmp_roots))
+        return found
+
+    return publish(src, out, roots, {name}, diffs, summary, notes, delta)
+
+
+def strip_table_layout(tbl):
+    for para in tbl.iter(HP + "p"):
+        for seg in para.findall(HP + "linesegarray"):
+            para.remove(seg)
+
+
+# --- replace-batch -------------------------------------------------------------
+
+def read_pairs(path):
+    """Parse the TSV: [(line, old, new, count|None, scope text)] and problems."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read().decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise EditError(f"cannot read --pairs file {path!r}: {exc}")
+    pairs, problems = [], []
+    for number, line in enumerate(data.split("\n"), 1):
+        line = line.rstrip("\r")
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        if len(cols) < 2 or len(cols) > 4:
+            problems.append(f"line {number}: expected OLD<TAB>NEW[<TAB>COUNT[<TAB>SCOPE]], "
+                            f"got {len(cols)} column(s)")
+            continue
+        old, new = cols[0], cols[1]
+        count = cols[2].strip() if len(cols) > 2 else ""
+        scope = cols[3].strip() if len(cols) > 3 else ""
+        if not old:
+            problems.append(f"line {number}: OLD must not be empty")
+            continue
+        if count in ("", "*"):
+            count = None
+        elif count.isdigit():
+            count = int(count)
+        else:
+            problems.append(f"line {number}: COUNT must be an integer, '*' or empty, "
+                            f"got {count!r}")
+            continue
+        pairs.append((number, old, new, count, scope or "all"))
+    if not pairs and not problems:
+        problems.append("the --pairs file holds no pairs")
+    return pairs, problems
+
+
+def scope_paragraphs(roots, scope, tables, body):
+    """The hp:p elements a SCOPE covers (None = all), or raise EditError."""
+    if scope == "all":
+        return None
+    if scope.startswith("cell "):
+        tindex, row, col = parse_cell_address(scope[5:], "cell T:R:C")
+        if not 0 <= tindex < len(tables):
+            raise EditError(f"table {tindex} not found (document has {len(tables)} table(s))")
+        return {id(para) for para in chk.top_paragraphs(find_cell(tables[tindex][2], row, col))}
+    if scope.startswith("@") and scope[1:].isdigit():
+        index = int(scope[1:])
+        if index >= len(body):
+            raise EditError(f"paragraph {scope} not found (document has {len(body)} body "
+                            "paragraph(s))")
+        return {id(para) for para in body[index][2].iter(HP + "p")}
+    raise EditError(f"SCOPE must be 'all', 'cell T:R:C' or '@N', got {scope!r}")
+
+
+def count_in_scope(roots, old, wanted):
+    """(replaceable hits, all hits incl. those spanning tabs/objects, paragraphs hit)."""
+    hits, total, paras = 0, 0, []
+    for _, root in roots:
+        for para in root.iter(HP + "p"):
+            if wanted is not None and id(para) not in wanted:
+                continue
+            text = own_text(para)
+            if old not in text:
+                continue
+            total += len(chk.find_all(text, old))
+            here = sum(len(chk.find_all("".join(getattr(e, a) or "" for e, a in slots), old))
+                       for slots, guide in chk.text_segments(para) if not guide)
+            if here:
+                hits += here
+                paras.append(para)
+    return hits, total, paras
+
+
+def replace_batch_cmd(args, src, out):
+    """Apply OLD->NEW pairs in order, each guarded by an expected count in a scope.
+
+    Returns the exit code. Expected object-inventory delta: none.
+    """
+    pairs, problems = read_pairs(args.pairs)
+    roots = load_sections(src)
+    before_specs = chk.table_specs(src)
+    before_texts = own_texts(roots)
+    tables = lib.iter_tables(roots)
+    body = chk.body_paragraphs(roots)
+    parts = part_of(roots)
+    touched, done = {}, []
+    for number, old, new, count, scope in pairs:
+        try:
+            wanted = scope_paragraphs(roots, scope, tables, body)
+        except EditError as exc:
+            problems.append(f"line {number}: {exc}")
+            continue
+        hits, total, paras = count_in_scope(roots, old, wanted)
+        where = "the document" if scope == "all" else scope
+        if total > hits:
+            problems.append(f"line {number}: {total - hits} occurrence(s) of {old!r} in "
+                            f"{where} span a tab, line break, field marker, or object")
+        if (count is None and hits == 0) or (count is not None and hits != count):
+            problems.append(f"line {number}: expected {'1+' if count is None else count} x "
+                            f"{old!r} in {where}, found {hits}")
+        for para in paras:
+            for slots, guide in chk.text_segments(para):
+                if not guide:
+                    replace_in_segment(slots, old, new)
+            for seg in para.findall(HP + "linesegarray"):
+                para.remove(seg)
+            touched[id(para)] = para
+        done.append((number, hits, old, new, scope))
+    if problems:
+        line_of = lambda text: int(text[5:].split(":", 1)[0]) if text.startswith("line ") else 0
+        for problem in sorted(problems, key=line_of):
+            print("ERROR:", problem)
+        print(f"ERROR: {len(problems)} problem(s) in {args.pairs}; nothing written")
+        return 2
+    planned = own_texts(roots)
+    targeted = {index for index, para in enumerate(
+        para for _, root in roots for para in root.iter(HP + "p")) if id(para) in touched}
+    if len(planned) != len(before_texts) or any(
+            a != b and index not in targeted
+            for index, (a, b) in enumerate(zip(before_texts, planned))):
+        raise EditError("internal: paragraphs outside the targets changed while planning")
+    names = {parts[id(para)] for para in touched.values()}
+
+    def diffs(tmp):
+        found = []
+        after = own_texts(load_sections(tmp))
+        if len(after) != len(planned):
+            found.append(f"paragraph count {len(planned)} -> {len(after)}")
+        else:
+            bad = [index for index, (a, b) in enumerate(zip(planned, after)) if a != b]
+            found.extend(f"paragraph {index}: expected {planned[index]!r}, got {after[index]!r}"
+                         for index in bad[:8])
+        found.extend(chk.compare_tables(before_specs, chk.table_specs(tmp), text=False))
+        return found
+
+    for number, hits, old, new, scope in done:
+        print(f"PAIR {number}: {hits} x {old!r} -> {new!r} [{scope}]")
+    total = sum(item[1] for item in done)
+    summary = (f"replace-batch {len(done)} pair(s), {total} occurrence(s) in "
+               f"{len(touched)} paragraph(s)")
+    return publish(src, out, roots, names, diffs, summary, delta={})
+
+
+# --- set-cell --------------------------------------------------------------------
+
+def cell_objects(paras):
+    """`hp:<name>` of objects/fields in the paragraphs (caption numbers allowed)."""
+    names = []
+    for para in paras:
+        for elem in para.iter():
+            local = elem.tag.rsplit("}", 1)[-1]
+            if elem.tag == HP + "ctrl":
+                for inner in elem:
+                    inner_local = inner.tag.rsplit("}", 1)[-1]
+                    if inner_local not in ("autoNum", "fieldEnd") and \
+                            "hp:" + inner_local not in names:
+                        names.append("hp:" + inner_local)
+            elif local in SET_CELL_BLOCKERS and "hp:" + local not in names:
+                names.append("hp:" + local)
+    return names
+
+
+SET_CELL_BLOCKERS = {"tbl", "pic", "fieldBegin", "equation", "ole", "container", "rect",
+                     "ellipse", "line", "arc", "polygon", "curve", "connectLine", "textart",
+                     "video", "chart", "footNote", "endNote", "drawText"}
+
+
+def set_cell_cmd(args, src, out):
+    """Overwrite one cell's whole text, guarded by --expect. Expected inventory delta: none."""
+    tindex, row, col = parse_cell_address(args.address)
+    expect = args.expect.replace("\r\n", "\n")
+    value = args.new.replace("\r\n", "\n")
+    roots = load_sections(src)
+    before_specs = chk.table_specs(src)
+    name, _, tbl = find_table(roots, tindex)
+    tc = find_cell(tbl, row, col)
+    where = f"cell {tindex}:{row}:{col}"
+    paras = list(chk.top_paragraphs(tc))
+    blocking = cell_objects(paras)
+    if blocking:
+        raise EditError(f"{where} holds {', '.join(blocking)} (an object or a field); set-cell "
+                        "only rewrites plain-text cells. Use replace --cell for text next to "
+                        "the object, or edit the cell in Hangul")
+    current = chk.block_text(tc, tables=False)
+    same = (squash(current) == squash(expect)) if args.loose else (current == expect)
+    if not same:
+        raise EditError(f"--expect does not match: {where} holds {current!r}, not "
+                        f"{expect!r}{' (whitespace ignored)' if args.loose else ''}; "
+                        "nothing written")
+    if not paras:
+        raise EditError(f"{where} has no paragraph")
+    if len(paras) > 1 and not args.collapse:
+        raise EditError(f"{where} has {len(paras)} paragraphs; pass --collapse to keep the "
+                        "first paragraph (with the new text) and drop the others")
+    first = paras[0]
+    for para in paras[1:]:
+        for parent in tc.iter():
+            if para in list(parent):
+                parent.remove(para)
+                break
+    runs = first.findall(HP + "run")
+    keep = next((run for run in runs
+                 if any(chk.run_text(t) for t in run.findall(HP + "t"))), runs[0] if runs else None)
+    if keep is None:
+        keep = ET.Element(HP + "run", {"charPrIDRef": "0"})
+        first.insert(0, keep)
+    for run in runs:
+        if run is keep:
+            continue
+        for t in run.findall(HP + "t"):
+            run.remove(t)
+        if len(run) == 0:
+            first.remove(run)
+    fill_run(keep, value)
+    for seg in first.findall(HP + "linesegarray"):
+        first.remove(seg)
+    text = chk.block_text(tc, tables=False)
+    if text != value:
+        raise EditError(f"{where}: wrote {value!r} but the cell reads {text!r}")
+    expected_specs = copy.deepcopy(before_specs)
+    for cell in expected_specs[tindex]["cells"]:
+        if (cell["row"], cell["col"]) == (row, col):
+            cell["text"] = value
+    dropped = f", {len(paras) - 1} paragraph(s) dropped" if len(paras) > 1 else ""
+    summary = f"set-cell {where}: {current!r} -> {value!r}{dropped}"
+    return table_publish(src, out, roots, name, expected_specs, summary, delta={})
+
+
+# --- delete-row --------------------------------------------------------------------
+
+def row_heights(tbl):
+    """Height of each row (length rowCnt) from rowSpan-1 cells, then merged cells."""
+    count = int(tbl.get("rowCnt") or 0)
+    heights = [None] * count
+    cells = lib.table_cells(tbl)
+    for cell in cells:
+        if cell.row_span == 1 and 0 <= cell.row < count and heights[cell.row] is None:
+            heights[cell.row] = cell.height
+    changed = True
+    while changed:
+        changed = False
+        for cell in cells:
+            span = range(cell.row, min(cell.row + cell.row_span, count))
+            unknown = [r for r in span if heights[r] is None]
+            if len(unknown) == 1:
+                rest = cell.height - sum(heights[r] for r in span if heights[r] is not None)
+                if rest >= 0:
+                    heights[unknown[0]] = rest
+                    changed = True
+    return heights
+
+
+def delete_row_cmd(args, src, out):
+    """Remove rows R..R+N-1 of a table.
+
+    Expected inventory delta: the removed hp:tc and every object inside them.
+    """
+    first, count = args.row, args.count
+    if count < 1 or first < 0:
+        raise EditError("--row must be >= 0 and --count >= 1")
+    roots = load_sections(src)
+    before_specs = chk.table_specs(src)
+    name, _, tbl = find_table(roots, args.table)
+    row_cnt = int(tbl.get("rowCnt") or 0)
+    last = first + count
+    if last > row_cnt:
+        raise EditError(f"table {args.table} has {row_cnt} row(s); rows {first}..{last - 1} "
+                        "do not exist")
+    if count == row_cnt:
+        raise EditError("refusing to delete every row of the table (delete the table's "
+                        "paragraph with delete-range instead)")
+    heights = row_heights(tbl)
+    unknown = [r for r in range(first, last) if heights[r] is None]
+    if unknown:
+        raise EditError(f"cannot determine the height of row(s) {unknown} of table "
+                        f"{args.table} (no single-row cell)")
+    removed_height = sum(heights[first:last])
+    cells = lib.table_cells(tbl)
+    for cell in cells:
+        end = cell.row + cell.row_span
+        if first <= cell.row < last and end > last:
+            raise EditError(f"cell ({cell.row},{cell.col}) starts in the deleted rows but its "
+                            f"rowSpan {cell.row_span} reaches row {end - 1}; delete those rows "
+                            "too (--count) or split the merged cell in Hangul first")
+    all_tables = [t for _, _, t in lib.iter_tables(roots)]
+    gone = [cell.tc for cell in cells if first <= cell.row < last]
+    nested_ids = {id(t) for tc in gone for t in tc.iter(HP + "tbl")}
+    nested_index = [i for i, t in enumerate(all_tables) if id(t) in nested_ids]
+    delta = object_delta(gone)
+
+    trs = tbl.findall(HP + "tr")
+    by_position = len(trs) == row_cnt and all(
+        cell.row == position for position, tr in enumerate(trs)
+        for cell in lib.table_cells(tbl) if cell.tc in list(tr))
+    for cell in cells:
+        size, addr, span = (cell.tc.find(HP + "cellSz"), cell.tc.find(HP + "cellAddr"),
+                            cell.tc.find(HP + "cellSpan"))
+        if first <= cell.row < last:
+            continue
+        if cell.row >= last:
+            addr.set("rowAddr", str(cell.row - count))
+        elif cell.row + cell.row_span > first:
+            overlap = range(first, min(cell.row + cell.row_span, last))
+            span.set("rowSpan", str(cell.row_span - len(overlap)))
+            if size is not None:
+                size.set("height", str(cell.height - sum(heights[r] for r in overlap)))
+    if by_position:
+        for tr in trs[first:last]:
+            tbl.remove(tr)
+    else:
+        for tr in trs:
+            for tc in gone:
+                if tc in list(tr):
+                    tr.remove(tc)
+            if len(tr) == 0:
+                tbl.remove(tr)
+    for zone_list in tbl.findall(HP + "cellzoneList"):
+        for zone in list(zone_list):
+            start = int(zone.get("startRowAddr", "0"))
+            end = int(zone.get("endRowAddr", "0"))
+            start = start if start < first else (first if start < last else start - count)
+            end = end if end < first else (first - 1 if end < last else end - count)
+            if start > end:
+                zone_list.remove(zone)
+            else:
+                zone.set("startRowAddr", str(start))
+                zone.set("endRowAddr", str(end))
+    tbl.set("rowCnt", str(row_cnt - count))
+    size = tbl.find(HP + "sz")
+    before_height = None
+    if size is not None and (size.get("height") or "").isdigit():
+        before_height = int(size.get("height"))
+        size.set("height", str(before_height - removed_height))
+    strip_table_layout(tbl)
+
+    expected_specs = [spec for i, spec in enumerate(copy.deepcopy(before_specs))
+                      if i not in nested_index]
+    spec = expected_specs[args.table]
+    spec["rowCnt"] = row_cnt - count
+    kept = []
+    for cell in spec["cells"]:
+        if first <= cell["row"] < last:
+            continue
+        if cell["row"] >= last:
+            cell["row"] -= count
+        elif cell["row"] + cell["rowSpan"] > first:
+            cell["rowSpan"] -= min(cell["row"] + cell["rowSpan"], last) - first
+        kept.append(cell)
+    spec["cells"] = kept
+
+    def check(tmp_roots):
+        found = []
+        _, _, after = find_table(tmp_roots, args.table)
+        if before_height is not None:
+            want = before_height - removed_height
+            got = after.find(HP + "sz").get("height")
+            if got != str(want):
+                found.append(f"table {args.table} height {got}, expected {want}")
+        heights_after = row_heights(after)
+        if heights_after != heights[:first] + heights[last:]:
+            found.append(f"row heights {heights_after}, expected "
+                         f"{heights[:first] + heights[last:]}")
+        return found
+
+    rows = f"row {first}" if count == 1 else f"rows {first}..{last - 1}"
+    summary = (f"delete-row table {args.table} {rows}: {len(gone)} cell(s) removed, "
+               f"height -{removed_height} HU")
+    return table_publish(src, out, roots, name, expected_specs, summary, check, delta=delta)
+
+
+# --- col-width ----------------------------------------------------------------------
+
+def col_width_cmd(args, src, out):
+    """Widen/narrow column C, taking the difference from column C2.
+
+    Expected inventory delta: none.
+    """
+    roots = load_sections(src)
+    before_specs = chk.table_specs(src)
+    name, _, tbl = find_table(roots, args.table)
+    widths = lib.column_widths(tbl)
+    if any(width is None for width in widths):
+        missing = [c for c, width in enumerate(widths) if width is None]
+        raise EditError(f"cannot resolve the width of column(s) {missing} of table "
+                        f"{args.table} from its cells; use width to scale the whole table")
+    count = len(widths)
+    col, donor = args.col, args.take_from
+    for value, what in ((col, "--col"), (donor, "--take-from")):
+        if not 0 <= value < count:
+            raise EditError(f"{what} {value}: table {args.table} has columns 0..{count - 1}")
+    if col == donor:
+        raise EditError("--col and --take-from must be different columns")
+    target = args.hu if args.hu is not None else round(args.mm * HU_PER_MM)
+    if target < MIN_COLUMN:
+        raise EditError(f"column width {target} HU is below {MIN_COLUMN} HU (1 mm)")
+    new = list(widths)
+    new[col] = target
+    new[donor] = widths[donor] - (target - widths[col])
+    if new[donor] < MIN_COLUMN:
+        raise EditError(f"column {donor} would become {new[donor]} HU, below {MIN_COLUMN} HU "
+                        f"(1 mm); it is {widths[donor]} HU ({mm(widths[donor])} mm) now")
+    cells = lib.table_cells(tbl)
+    if not args.force:
+        holders = [cell for cell in cells
+                   if cell.col <= donor < cell.col + cell.col_span and lib.nested_tables(cell.tc)]
+        if holders and new[donor] < widths[donor]:
+            where = ", ".join(f"({cell.row},{cell.col})" for cell in holders)
+            raise EditError(f"column {donor} holds a nested table in cell(s) {where}; narrowing "
+                            "it may squeeze or overflow that table. Pass --force to do it "
+                            "anyway (then check the nested table width)")
+    for cell in cells:
+        span = range(cell.col, cell.col + cell.col_span)
+        if col in span or donor in span:
+            cell.tc.find(HP + "cellSz").set("width", str(sum(new[c] for c in span)))
+    strip_table_layout(tbl)
+
+    def check(tmp_roots):
+        _, _, after = find_table(tmp_roots, args.table)
+        found = []
+        got = lib.column_widths(after)
+        if got != new:
+            found.append(f"column widths {got}, expected {new}")
+        bad = [f"({c.row},{c.col})" for c in lib.table_cells(after)
+               if c.width != sum(new[x] for x in range(c.col, c.col + c.col_span))]
+        if bad:
+            found.append(f"cell widths do not add up in {', '.join(bad[:6])}")
+        return found
+
+    summary = (f"col-width table {args.table}: column {col} {widths[col]} -> {target} HU, "
+               f"column {donor} {widths[donor]} -> {new[donor]} HU; table width "
+               f"{sum(new)} HU kept")
+    return table_publish(src, out, roots, name, before_specs, summary, check, delta={})
+
+
+# --- cell-margin ----------------------------------------------------------------------
+
+SIDES = ("left", "right", "top", "bottom")
+
+
+def effective_margin(tbl, tc):
+    """(left, right, top, bottom) Hangul applies to a cell's text."""
+    source = tc.find(HP + "cellMargin") if tc.get("hasMargin") == "1" else None
+    if source is None:
+        source = tbl.find(HP + "inMargin")
+    return tuple(int(source.get(side, "0")) if source is not None else 0 for side in SIDES)
+
+
+def cell_margin_cmd(args, src, out):
+    """Set a table's inMargin (or every own cell's cellMargin with --cells).
+
+    Expected inventory delta: none.
+    """
+    given = {side: getattr(args, side) for side in SIDES if getattr(args, side) is not None}
+    if not given:
+        raise EditError("give at least one of --left, --right, --top, --bottom")
+    values = {}
+    for side, value in given.items():
+        hu = round(value * HU_PER_MM) if args.mm else value
+        if hu < 0 or (not args.mm and value != int(value)):
+            raise EditError(f"--{side} {value}: give a whole number of HU >= 0 (or use --mm)")
+        values[side] = int(hu)
+    roots = load_sections(src)
+    before_specs = chk.table_specs(src)
+    name, _, tbl = find_table(roots, args.table)
+    cells = lib.table_cells(tbl)
+    before = {id(cell.tc): effective_margin(tbl, cell.tc) for cell in cells}
+    notes = []
+    if args.cells:
+        for cell in cells:
+            margin = cell.tc.find(HP + "cellMargin")
+            if margin is None:
+                margin = ET.SubElement(cell.tc, HP + "cellMargin")
+            if cell.tc.get("hasMargin") != "1":
+                # the cell now uses its own margins: keep the sides not given as they look
+                for side, current in zip(SIDES, before[id(cell.tc)]):
+                    margin.set(side, str(current))
+            for side, hu in values.items():
+                margin.set(side, str(hu))
+            cell.tc.set("hasMargin", "1")
+    else:
+        margin = tbl.find(HP + "inMargin")
+        if margin is None:
+            margin = ET.Element(HP + "inMargin", {side: "0" for side in SIDES})
+            first_row = tbl.find(HP + "tr")
+            tbl.insert(list(tbl).index(first_row) if first_row is not None else len(tbl),
+                       margin)
+        for side, hu in values.items():
+            margin.set(side, str(hu))
+        if cells and all(cell.tc.get("hasMargin") == "1" for cell in cells):
+            notes.append(f"every cell of table {args.table} has hasMargin=1 (its own "
+                         "cellMargin), so the table inMargin has no visible effect; use --cells")
+    after = {id(cell.tc): effective_margin(tbl, cell.tc) for cell in cells}
+    grew_lr = any(sum(after[key][:2]) > sum(before[key][:2]) for key in after)
+    grew_tb = any(sum(after[key][2:]) > sum(before[key][2:]) for key in after)
+    if grew_lr:
+        widths = lib.column_widths(tbl)
+        for column, width in enumerate(widths):
+            if width is None:
+                continue
+            text = min((width - sum(after[id(cell.tc)][:2]) for cell in cells
+                        if cell.col == column and cell.col_span == 1), default=None)
+            if text is not None and text < NARROW_TEXT:
+                notes.append(f"column {column} text width {text} HU ({mm(text)} mm) is narrow; "
+                             "numbers may wrap (widen it with col-width)")
+    if grew_tb:
+        notes.append("row heights grow; the page count may change; check with layout-diff")
+    strip_table_layout(tbl)
+    expected = {id(cell.tc): (cell.row, cell.col) for cell in cells}
+    want_cells = {expected[key]: value for key, value in after.items()}
+
+    def check(tmp_roots):
+        _, _, after_tbl = find_table(tmp_roots, args.table)
+        got = {(cell.row, cell.col): effective_margin(after_tbl, cell.tc)
+               for cell in lib.table_cells(after_tbl)}
+        if got != want_cells:
+            bad = [key for key in want_cells if got.get(key) != want_cells[key]]
+            return [f"effective cell margins differ in {bad[:6]}"]
+        return []
+
+    where = "every cell's cellMargin" if args.cells else "inMargin"
+    summary = (f"cell-margin table {args.table} {where}: "
+               + ", ".join(f"{side}={hu}" for side, hu in values.items()) + " HU")
+    return table_publish(src, out, roots, name, before_specs, summary, check, notes, delta={})
+
+
 COMMANDS = {
     "replace": replace_cmd,
     "width": width_cmd,
@@ -826,6 +1506,12 @@ COMMANDS = {
     "join": join_cmd,
     "page-break": page_break_cmd,
     "fill": lambda args, src, out: fill(src, out, args.pairs, args.below, args.cell)[0],
+    "insert-before": insert_before_cmd,
+    "replace-batch": replace_batch_cmd,
+    "set-cell": set_cell_cmd,
+    "delete-row": delete_row_cmd,
+    "col-width": col_width_cmd,
+    "cell-margin": cell_margin_cmd,
 }
 
 
@@ -927,6 +1613,54 @@ def add_commands(sub, common=(), only=None):
     state.add_argument("--on", action="store_true")
     state.add_argument("--off", dest="on", action="store_false")
     output(brk)
+    inb = command("insert-before", "add a paragraph before ANCHOR")
+    inb.add_argument("anchor", metavar="ANCHOR")
+    inb.add_argument("text", metavar="TEXT")
+    inb.add_argument("--like", metavar="PARAGRAPH",
+                     help="copy the paragraph and character shape from this paragraph")
+    output(inb)
+    bat = command("replace-batch", "replace OLD->NEW pairs from a TSV, each with an "
+                  "expected count and scope")
+    bat.add_argument("--pairs", required=True, metavar="TSV",
+                     help="UTF-8 lines OLD<TAB>NEW[<TAB>COUNT[<TAB>SCOPE]]; COUNT = exact "
+                          "number of occurrences expected (empty or * = at least one); "
+                          "SCOPE = all (default) | cell T:R:C | @N")
+    output(bat)
+    sce = command("set-cell", "overwrite a table cell's whole text, guarded by --expect")
+    sce.add_argument("address", metavar="T:R:C")
+    sce.add_argument("new", metavar="NEW")
+    sce.add_argument("--expect", required=True, metavar="OLD",
+                     help="the cell's current text ('' for an empty cell); paragraphs "
+                          "joined by a line break")
+    sce.add_argument("--loose", action="store_true",
+                     help="compare --expect with all whitespace removed")
+    sce.add_argument("--collapse", action="store_true",
+                     help="allow a multi-paragraph cell: keep the first paragraph only")
+    output(sce)
+    drw = command("delete-row", "delete table rows (merged cells shrink)")
+    drw.add_argument("--table", type=int, required=True)
+    drw.add_argument("--row", type=int, required=True, help="first row to delete (from 0)")
+    drw.add_argument("--count", type=int, default=1, help="number of rows (default 1)")
+    output(drw)
+    cwd = command("col-width", "set one column's width, taking the difference from another")
+    cwd.add_argument("--table", type=int, required=True)
+    cwd.add_argument("--col", type=int, required=True)
+    size = cwd.add_mutually_exclusive_group(required=True)
+    size.add_argument("--hu", type=int)
+    size.add_argument("--mm", type=float)
+    cwd.add_argument("--take-from", type=int, required=True, metavar="C2",
+                     help="column that gives (or takes) the difference")
+    cwd.add_argument("--force", action="store_true",
+                     help="allow narrowing a column that holds a nested table")
+    output(cwd)
+    mar = command("cell-margin", "set a table's inner margins (or every cell's with --cells)")
+    mar.add_argument("--table", type=int, required=True)
+    for side in SIDES:
+        mar.add_argument("--" + side, type=float, metavar="N")
+    mar.add_argument("--mm", action="store_true", help="read the values as mm (default HU)")
+    mar.add_argument("--cells", action="store_true",
+                     help="set every own cell's cellMargin and hasMargin=1 instead of inMargin")
+    output(mar)
 
 
 def build_parser():
