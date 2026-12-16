@@ -123,6 +123,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -1796,11 +1797,11 @@ def cmd_fill(args):
 
 
 def build_sample(hwp, path):
-    """Create a small document (paragraph, 2x2 table, click-here field) and save it."""
+    """Create a small document (paragraph, 3x3 table, click-here field) and save it."""
     steps = (
         ("paragraph", lambda: (hwp.insert_text("hwp-control selftest Draft 가나다"),
                                hwp.HAction.Run("BreakPara"))),
-        ("table", lambda: (hwp.create_table(2, 2), hwp.insert_text("Draft"),
+        ("table", lambda: (hwp.create_table(3, 3), hwp.insert_text("Draft"),
                            hwp.HAction.Run("MoveDocEnd"), hwp.HAction.Run("BreakPara"))),
         ("field", lambda: hwp.create_field("name", "이름", "hwp-control selftest")),
     )
@@ -1853,6 +1854,22 @@ def cmd_selftest(args):
     step("info", com, ["info", sample])
     have_hwpx = step("convert hwp->hwpx", com, ["convert", sample, "--out", as_hwpx])
     step("convert hwp->pdf", com, ["convert", sample, "--out", work / "sample.pdf"])
+    second, batch_dir = work / "sample2.hwp", work / "batch"
+    shutil.copyfile(sample, second)
+    step("convert --batch", com,
+         ["convert", sample, second, "--outdir", batch_dir, "--to", "hwpx"],
+         lambda out: "convert: 2 of 2 file(s) OK" in out
+         and (batch_dir / "sample.hwpx").is_file() and (batch_dir / "sample2.hwpx").is_file())
+    step("convert --expect-pages same", com,
+         ["convert", sample, "--out", work / "same.hwp", "--expect-pages", "same"])
+    step("expect-pages guard fails", com,
+         ["convert", sample, "--out", work / "guard.hwp", "--expect-pages", "99"],
+         lambda out: "page count" in out and not (work / "guard.hwp").exists(), expect=1)
+    done_file = work / "done.txt"
+    step("done-file", com, ["info", sample, "--done-file", done_file],
+         lambda out: done_file.is_file()
+         and done_file.read_text(encoding="utf-8").strip() == out.strip().splitlines()[-1]
+         and done_file.read_text(encoding="utf-8").startswith("RESULT OK info exit=0"))
     step("replace (hwp)", com, ["replace", sample, "Draft", "Final"])
     step("fill (hwp)", com, ["fill", sample, "name=홍길동", "--out", work / "filled.hwp"])
     step("fill cells by label and address (hwp)", com,
@@ -1877,6 +1894,10 @@ def cmd_selftest(args):
                 ["replace", as_hwpx, "--cell", "0:0:0", "Draft", "Final", "--out", cell]):
             step("Hangul reopens the cell edit", com,
                  ["convert", cell, "--out", work / "cell.hwp"])
+            step("rebuild", com,
+                 ["rebuild", as_hwpx, cell, "--out", work / "rebuilt.hwp",
+                  "--max-changed", "1"],
+                 lambda out: "VERIFY-EDIT OK" in out)
         labeled = work / "labeled.hwpx"
         if step("hwpx_edit fill (no Hangul)", hwpx_edit.main,
                 ["fill", as_hwpx, "Draft=홍길동", "--cell", "0:1:1=총무팀",
@@ -1897,6 +1918,34 @@ def cmd_selftest(args):
     step("replace --anchor (hwp)", com,
          ["replace", sample, "Draft", "Final", "--anchor", "Draft",
           "--out", work / "anchor.hwp"])
+    counted = work / "counted.tsv"
+    counted.write_text("Draft\tFinal\t2\tall\n가나다\t라마바\t1\n", encoding="utf-8")
+    step("replace --pairs counts (hwp)", com,
+         ["replace", sample, "--pairs", counted, "--out", work / "counted.hwp"],
+         lambda out: "PAIR 1: 2 x 'Draft' -> 'Final'" in out)
+    step("set-cell (hwp)", com,
+         ["set-cell", sample, "0:0:0", "Final", "--expect", "Draft",
+          "--out", work / "setcell.hwp"],
+         lambda out: "set-cell" in out and "'Draft' -> 'Final'" in out)
+    step("delete-row (hwp)", com,
+         ["delete-row", sample, "--table", "0", "--row", "2",
+          "--out", work / "delrow.hwp"],
+         lambda out: "delete-row table 0" in out)
+    step("col-width (hwp)", com,
+         ["col-width", sample, "--table", "0", "--col", "0", "--mm", "30",
+          "--take-from", "1", "--out", work / "colwidth.hwp"],
+         lambda out: "col-width table 0" in out)
+    step("cell-margin (hwp)", com,
+         ["cell-margin", sample, "--table", "0", "--left", "200", "--right", "200",
+          "--out", work / "margin.hwp"],
+         lambda out: "cell-margin table 0" in out)
+    step("insert-before (hwp)", com,
+         ["insert-before", sample, "@2", "앞 문단", "--out", work / "before.hwp"],
+         lambda out: "paragraph(s) before" in out)
+    step("renumber (hwp)", com,
+         ["renumber", sample, "--restart", "@0", "--type", "TABLE",
+          "--out", work / "renumber.hwp"],
+         lambda out: "RESTART" in out and "numbering restarts at 1" in out)
     step("width (hwp)", com,
          ["width", sample, "--table", "0", "--mm", "100", "--out", work / "width.hwp"])
     added = work / "added.hwp"
@@ -1909,6 +1958,16 @@ def cmd_selftest(args):
              and "새 문단" in out.split("page 2:")[1].splitlines()[0])
         step("layout-diff (hwp)", com, ["layout-diff", sample, added],
              lambda out: "pages: 1 -> 2" in out and "+ page break before" in out, expect=1)
+        step("convert pdf --pages", com,
+             ["convert", added, "--out", work / "page1.pdf", "--pages", "1-1"],
+             lambda out: (work / "page1.pdf").is_file())
+        step("pages --range --tsv", com, ["pages", added, "--range", "2-2", "--tsv"],
+             lambda out: out.strip().startswith("2\t") and "새 문단" in out)
+        step("layout-diff first divergence", com, ["layout-diff", sample, added],
+             lambda out: "FIRST-DIVERGENCE page=2" in out, expect=1)
+        png = work / "page1.png"
+        step("render page", com, ["render", added, "--page", "1", "--out", png],
+             lambda out: png.is_file() and png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n")
         moved = work / "moved.hwp"
         if step("move-range (hwp)", com,
                 ["move-range", added, "새 문단", "--after", "@2", "--out", moved]):

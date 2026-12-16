@@ -17,7 +17,7 @@
 
 실측 검증 환경: Hancom Office NEO 9.6.1 / pyhwpx 1.7.2. 다른 버전에서는 `hasattr`로 API 존재를 먼저 확인하고 저장 결과 검증으로 판정하세요. 버전별 호환성은 [SKILL.md](SKILL.md)의 Version compatibility 참고.
 
-`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 26단계를 모두 통과했습니다. 확인한 것은 다음과 같습니다.
+`scripts/hwp_com.py`는 Windows 11 / 한글 9.6.1 / pyhwpx 1.7.2에서 `selftest` 26단계(1.0.0 기준)를 모두 통과했습니다. 1.1.0에서 16단계가 추가되어 총 42단계이며, 새 단계는 아직 실제 한글에서 실행하지 않았습니다(`CHANGELOG.md`의 Status 참고). 확인한 것은 다음과 같습니다.
 
 - 한글 실행·보안 모듈 등록·종료, `info`(`--structure`·`--breaks`·`--find` 포함)
 - `convert`(HWP→HWPX, HWP→PDF, HWPX→HWP)
@@ -27,7 +27,7 @@
 - `pages`, `layout-diff`
 - `hwpx_edit.py`로 고친 파일(셀 치환, 표 너비, 빈 칸 채우기)을 한글이 다시 여는 것
 
-샘플은 작게 만든 문서(문단 하나, 2×2 표, 누름틀 하나)라서 실제 문서에서는 다루지 못한 경우가 나올 수 있습니다. `--skip-missing`, `join --line-breaks`, `page-break --off`, 구역이 여러 개이거나 머리말·캡션이 있는 문서, 큰 파일은 실제 한글에서 아직 확인하지 않았습니다. 실제 문서를 고친 뒤에는 결과 파일을 한글에서 열어 모양을 확인하세요.
+샘플은 작게 만든 문서(문단 하나, 3×3 표, 누름틀 하나)라서 실제 문서에서는 다루지 못한 경우가 나올 수 있습니다. `--skip-missing`, `join --line-breaks`, `page-break --off`, 구역이 여러 개이거나 머리말·캡션이 있는 문서, 큰 파일은 실제 한글에서 아직 확인하지 않았습니다. 실제 문서를 고친 뒤에는 결과 파일을 한글에서 열어 모양을 확인하세요.
 
 처음 쓰는 컴퓨터나 다른 한글 버전에서는 아래 두 명령으로 먼저 확인하세요.
 
@@ -36,7 +36,7 @@ python scripts/hwp_com.py probe --launch    # 한글 실행·보안 모듈 등�
 python scripts/hwp_com.py selftest          # 샘플 문서를 만들어 모든 명령을 실행, 단계별 PASS/FAIL 출력
 ```
 
-`selftest`는 임시 폴더에 샘플 문서(문단, 2×2 표, 누름틀)를 만들고 변환·치환·누름틀 채우기·빈 칸 채우기, 한글 없는 HWPX 편집 결과를 한글이 다시 여는지, 일괄 치환·한 군데 치환·문단 명령·쪽 배치 비교까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
+`selftest`는 임시 폴더에 샘플 문서(문단, 3×3 표, 누름틀)를 만들고 변환·치환·누름틀 채우기·빈 칸 채우기, 한글 없는 HWPX 편집 결과를 한글이 다시 여는지, 일괄 치환·한 군데 치환·문단 명령·쪽 배치 비교까지 확인합니다. 사용자 문서는 건드리지 않고, 실패하면 임시 폴더를 남겨 경로를 알려줍니다.
 
 ## 사용법
 
@@ -414,6 +414,20 @@ python scripts/hwpx_edit.py insert-after FILE.hwpx 기준 "넣을 글"         #
 python scripts/hwpx_edit.py join         FILE.hwpx 문단                  # 다음 문단을 합침 (--line-breaks: 문단 안 강제 줄바꿈 제거)
 python scripts/hwpx_edit.py page-break   FILE.hwpx 문단 --off            # 강제 쪽 나눔 빼기 (--on: 넣기)
 python scripts/hwpx_edit.py page-break   작업본.hwpx 문단 --off --in-place  # 작업용 사본을 그대로 고치기
+python scripts/hwpx_edit.py replace-batch FILE.hwpx --pairs 목록.tsv    # OLD<TAB>NEW[<TAB>횟수[<TAB>범위]] 일괄 치환, 횟수가 다르면 아무것도 쓰지 않음
+python scripts/hwpx_edit.py set-cell     FILE.hwpx 0:1:2 새값 --expect 기존값  # 칸이 기대한 글자일 때만 바꿈 (--loose, --collapse)
+python scripts/hwpx_edit.py delete-row   FILE.hwpx --table 0 --row 3 [--count N]   # 표 행 삭제
+python scripts/hwpx_edit.py col-width    FILE.hwpx --table 0 --col 2 --mm 18 --take-from 1   # 열 너비 조절, 표 전체 너비 유지
+python scripts/hwpx_edit.py cell-margin  FILE.hwpx --table 0 --left 141 --right 141 [--cells]   # 표/칸 안쪽 여백
+python scripts/hwpx_edit.py insert-before FILE.hwpx 기준 "넣을 글"        # 기준 문단 앞에 문단 추가
+python scripts/hwpx_edit.py renumber     FILE.hwpx --restart 문단 [--type all]  # 캡션 번호 새로 시작(newNum) + 번호 동기화
+python scripts/hwpx_edit.py numbering    FILE.hwpx --in-cells --type NONE        # 개체의 번호 종류 변경
+python scripts/hwpx_check.py captions    FILE.hwpx                  # 캡션 번호 점검 (MISMATCH, DUPLICATE, LEADING-EMPTY)
+python scripts/hwpx_check.py numbered    FILE.hwpx                  # 번호를 쓰는 개체 목록 (셀 안 그림 포함)
+python scripts/hwpx_check.py refs        FILE.hwpx                  # <표 1.2.1> 참조가 캡션에 있는지 확인
+python scripts/hwpx_check.py objects     FILE.hwpx                  # 표·그림·수식 등 개체 수 (BEFORE AFTER --allow pic=-1: 비교)
+python scripts/hwpx_check.py verify-edit BEFORE.hwpx AFTER.hwpx     # 편집 결과를 한 번에 검증 (RESULT OK|FAIL)
+python scripts/hwpx_check.py lint        FILE.hwpx                  # 레이아웃 위험 점검 (L001–L006)
 
 # 아래는 Windows + 한글 + pyhwpx 필요
 python scripts/hwp_com.py probe                      # COM 사용 가능 여부 (--launch: 한글을 한 번 실행해 확인)
@@ -429,6 +443,14 @@ python scripts/hwp_com.py replace FILE.hwp OLD NEW --nth 2     # hwpx_edit.py와
 python scripts/hwp_com.py delete-range FILE.hwp 시작 끝         # 문단 명령·page-break·width도 같은 이름으로 .hwp에
 python scripts/hwp_com.py fill    FILE.hwp 성명=홍길동          # 누름틀(없으면 '성명' 오른쪽 빈 칸) 채우기 + 자동 검증
 python scripts/hwp_com.py replace FILE.hwp OLD NEW --visible   # 한글 창을 보이게 실행 (대화상자 확인용)
+python scripts/hwp_com.py rebuild  원본.hwp 편집본.hwpx --out 결과.hwp    # 다른 도구로 고친 HWPX를 한글로 저장하고 원본과 비교 검증
+python scripts/hwp_com.py render   FILE.hwp --page 3 --out p3.png       # 쪽 이미지(PNG) (--pages A-B --outdir DIR, --dpi, --clip)
+python scripts/hwp_com.py layout-diff BEFORE.hwp AFTER.hwp --render-changed DIR   # 달라진 쪽 이미지와 비교 시트
+python scripts/hwp_com.py convert A.hwp B.hwp --outdir DIR --to hwpx   # 여러 파일 변환 (한 번의 한글 실행)
+python scripts/hwp_com.py convert FILE.hwp --out FILE.pdf --pages 3-5  # PDF 일부 쪽만
+python scripts/hwp_com.py pages   FILE.hwp --range 40-60 --tsv         # 쪽 범위만, 탭 구분
+python scripts/hwp_com.py replace FILE.hwp OLD NEW --expect-pages same # 쪽수가 달라지면 실패 (convert, fill, rebuild, XML 경로 명령 공통)
+python scripts/hwp_com.py convert FILE.hwp --out X.hwpx --done-file done.txt --log run.log --quiet   # 긴 작업: 마지막 줄 RESULT, 완료 파일, 로그
 ```
 
 ## 검증 원칙
@@ -447,6 +469,7 @@ references/
   content-editing.md            COM 텍스트/표/그림/누름틀 편집
   hwpx-xml-editing.md           한글 없는 HWPX XML 직접 편집
   without-hangul.md             HWP 바이너리 읽기 + 외부 라이브러리 경로
+  report-conventions.md         보고서 규칙: 캡션 번호, 숫자 뒤 조사
 scripts/
   hwpx_check.py                 HWPX 읽기·검증: 위치가 붙은 텍스트, 쪽 나눔, 찾기, 비교 (표준 라이브러리만)
   hwp_text.py                   HWP 텍스트 추출, 위치·줄바꿈 표시 (olefile)

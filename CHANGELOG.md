@@ -42,6 +42,38 @@ Phases 1–4 — guarded edits, captions, table edits, COM operation.
 - W47: batch `convert FILE … --outdir DIR --to hwp|hwpx|pdf` in one Hangul session.
 - W48: `--merge-cells` for `hwpx_check.py text --structure`, `hwp_text.py --structure`, `hwp_com.py info --structure`.
 
+Phases 5–6 — documentation and selftest.
+
+- W50: `references/hwpx-xml-editing.md` gains the layout drift checklist, cell margin precedence, narrow columns, and caption numbering sections.
+- W51: `SKILL.md` fast-path rows for every new command and option, the absolute-path rule, `## Output locations`, `## Long jobs`.
+- W53: README and this changelog list the new commands.
+- W60: `hwp_com.py selftest` grows from 26 to 42 steps (batch convert, page-count guard, PDF page range, `pages --range --tsv`, first divergence, `render`, `rebuild`, `replace --pairs` with counts, `set-cell`, `delete-row`, `col-width`, `cell-margin`, `insert-before`, `renumber`, `done-file`); the sample table is 3×3.
+
+### Status (1.1.0)
+
+Written without a Hangul run: everything below that touches Hangul is verified
+statically only (`py_compile`, `--help`, unit checks of the pure helpers in
+`verify_improvements.py`, and reading the code); nothing launched Hwp.exe.
+
+- W01–W03, W10–W12, W14, W15 (`verify-edit`), W20–W24, W30–W34, W48 (`hwpx_check`/`hwp_text`), W50, W51, W53: **done**, verified by `verify_improvements.py` (no Hangul).
+- W13 `--expect-pages`: **done**; the pure `page_guard` and argument validation are verified; the page counts read from Hangul in a live run are statically verified only.
+- W16 `render`, `layout-diff --render-changed`: **partial**; `imgutil` (BMP→PNG, crop, contact sheet) is unit-verified; the COM call `CreatePageImage` (whether `pgno` is 0- or 1-based) is statically verified only and must be confirmed live.
+- W15 `rebuild`: **partial**; paths/arguments verified (exit 2 before launch); the Hangul open/save/compare flow is statically verified only.
+- W23 / W30–W33 / W10 on `.hwp` (XML route through Hangul): **partial**; the HWPX edits are verified, the Hangul export → edit → save → read-back route is statically verified only (it is what the new selftest steps exercise).
+- W40 `--done-file`/`--log`/`RESULT` line, W41 `PROGRESS`: **done**; the watchdog (exit 3) path is statically verified only.
+- W42 Hwp.exe hygiene: **partial**; `parse_tasklist_csv` / `stale_pids` are unit-verified; PID tracking, `--kill-stale` and killing only the recorded PID are statically verified only.
+- W43 `convert --pages` (print-to-PDF range): **partial**; the action and range-name candidates (`PrintToPDF`/`Print`, `Custom`/`PageCustom`/`Range`) are untested; an unsupported version exits 2 and never exports every page.
+- W45 `pages --range --tsv`, `FIRST-DIVERGENCE`: **done** for the pure helpers; the page listing from `GetPageText` is statically verified only.
+- W47 batch `convert`: **partial**; argument rules verified, the one-session batch run is statically verified only.
+- W60 selftest: **partial**; 16 steps added (42 in total) with the labels the work order names, `build_sample` now builds a 3×3 table; written and `py_compile`d but never run. Not covered: a sample with a real caption (`renumber (hwp)` restarts at paragraph @0 in a document without captions).
+
+Run on Windows with Hangul to complete the verification:
+
+```
+python -B scripts/hwp_com.py selftest
+python dev/improvements/verify_improvements.py --live
+```
+
 ## [1.0.0]
 
 Baseline (commit `1d38747`): `hwp_com.py` (Hangul COM automation, XML route,

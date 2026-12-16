@@ -11,20 +11,22 @@ For tasks not covered by the fast path below, read only the relevant section of 
 
 - [control-recipes.md](references/control-recipes.md) — session, formatting, tables, width, quit/verify
 - [content-editing.md](references/content-editing.md) — COM text/table/picture/field editing (from hwp-mcp)
-- [hwpx-xml-editing.md](references/hwpx-xml-editing.md) — safe direct HWPX XML editing (from hwpxskill)
+- [hwpx-xml-editing.md](references/hwpx-xml-editing.md) — safe direct HWPX XML editing (from hwpxskill); layout drift checklist, cell margin precedence, narrow columns, caption numbering (`captions`, `renumber`, `numbering`)
 - [without-hangul.md](references/without-hangul.md) — HWP binary reading + rhwp/hwplib/kordoc routes
 - [report-conventions.md](references/report-conventions.md) — Korean report conventions: caption numbering, particles after numbers and units (은/는, 이/가, 을/를, 와/과, 으로/로)
 
 Bundled helpers (stdlib only, run from any directory):
 
-- `scripts/hwpx_check.py` — HWPX text (flat, or one paragraph per line with its location), numeric section order, per-cell geometry/text, forced page breaks, numbered occurrences of a text, before/after `compare` and `diff`, manifest/spine validation.
+- `scripts/hwpx_check.py` — HWPX text (flat, or one paragraph per line with its location), numeric section order, per-cell geometry/text, forced page breaks, numbered occurrences of a text, before/after `compare` and `diff`, manifest/spine validation, `objects` inventory, `verify-edit`, `captions`/`numbered`/`refs`, `lint`.
 - `scripts/hwp_text.py` — HWP 5.0 binary text extraction without Hangul (needs `olefile`); `--structure` labels every paragraph with its location, `--mark-breaks` shows forced line breaks.
-- `scripts/hwpx_edit.py` — one-shot HWPX edits with built-in verification (no Hangul): replace in one table cell or at one occurrence, empty-cell form filling (by label or cell address), table-width scaling, and body-paragraph commands (`delete-range`, `move-range`, `insert-after`, `join`, `page-break`).
-- `scripts/hwp_com.py` — COM route (Windows + Hangul + `pyhwpx`): environment probe, `info`, per-page listing and layout comparison, format conversion, replace (whole document, a list of pairs, or one place), form filling (fields, or empty cells by label or address), and every `hwpx_edit.py` command on `.hwp` as well, each with built-in verification; also the importable session helpers (`hwp_session`, `open_document`, `export`).
+- `scripts/hwpx_edit.py` — one-shot HWPX edits with built-in verification (no Hangul): replace in one table cell or at one occurrence, empty-cell form filling (by label or cell address), table-width scaling, body-paragraph commands (`delete-range`, `move-range`, `insert-after`, `insert-before`, `join`, `page-break`), and `replace-batch`, `set-cell`, `delete-row`, `col-width`, `cell-margin`, `renumber`, `numbering`.
+- `scripts/hwp_com.py` — COM route (Windows + Hangul + `pyhwpx`): environment probe, `info`, per-page listing and layout comparison, format conversion, replace (whole document, a list of pairs, or one place), form filling (fields, or empty cells by label or address), and every `hwpx_edit.py` command on `.hwp` as well, each with built-in verification; also `rebuild`, `render`, `--expect-pages`, `--done-file`, and the importable session helpers (`hwp_session`, `open_document`, `export`).
 
 ## Fast path — one command for simple tasks
 
 For these tasks run the bundled command and stop; no reference reading is needed. `<skill>` is this folder. Edits never touch the source: each command writes a temp file, reopens it, verifies the change and preservation, then replaces the output (exit 0 = verified, 1 = verification failed and previous output kept, 2 = target/usage error). The output defaults to `<original>_edited.<ext>`; `--out` names another path. `--in-place` overwrites FILE itself after the same verification: use it only on a working copy made in this task (for example to apply several edits to `<original>_edited` one after another), never on the file the user handed over.
+
+**Always pass absolute paths** (for scripts, inputs, `--out`, `--pairs` files): the agent's shell may reset its working directory between calls. Output of every script is UTF-8 whatever the console encoding (`-X utf8` is not needed).
 
 Start with `python -B <skill>/scripts/hwp_com.py probe` when you do not yet know the machine: it prints `COM: available` or `COM: unavailable (reason)` on any OS. Without COM, only the Hangul-free rows work.
 
@@ -46,6 +48,20 @@ Start with `python -B <skill>/scripts/hwp_com.py probe` when you do not yet know
 | Inspect tables briefly | `python -B <skill>/scripts/hwpx_check.py tables FILE.hwpx --brief` |
 | List every table cell (find labels and empty cells) | `python -B <skill>/scripts/hwpx_check.py tables FILE.hwpx --cells` |
 | Verify any saved result | `python -B <skill>/scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx` (tables) · `… diff BEFORE.hwpx AFTER.hwpx` (changed paragraphs and forced page breaks) |
+| Several guarded replacements in one HWPX run (expected count and scope per line) | `python -B <skill>/scripts/hwpx_edit.py replace-batch FILE.hwpx --pairs fixes.tsv` (`OLD<TAB>NEW[<TAB>COUNT[<TAB>SCOPE]]`, SCOPE `all`, `cell T:R:C`, `@N`) |
+| Rewrite one cell only if it holds the expected text | `python -B <skill>/scripts/hwpx_edit.py set-cell FILE.hwpx 0:1:2 NEW --expect OLD` (`--loose`, `--collapse`) |
+| Delete table rows · change a column width keeping the table width · cell margins | `… delete-row FILE.hwpx --table 0 --row 3 [--count N]` · `… col-width FILE.hwpx --table 0 --col 2 --mm 18 --take-from 1` · `… cell-margin FILE.hwpx --table 0 --left 141 --right 141 [--cells]` |
+| Add a paragraph before an anchor | `python -B <skill>/scripts/hwpx_edit.py insert-before FILE.hwpx ANCHOR TEXT` |
+| Caption numbers: list, check, restart, switch numbering | `python -B <skill>/scripts/hwpx_check.py captions FILE.hwpx` · `… numbered FILE.hwpx` · `… refs FILE.hwpx` · `hwpx_edit.py renumber FILE.hwpx --restart "1. 개요" [--type all]` · `… numbering FILE.hwpx --in-cells --type NONE` |
+| Count objects (tables, pictures, equations, …), lint layout risks | `python -B <skill>/scripts/hwpx_check.py objects FILE.hwpx` (`objects BEFORE AFTER --allow pic=-1`) · `… lint FILE.hwpx` |
+| One-step check of an edit made by any tool | `python -B <skill>/scripts/hwpx_check.py verify-edit BEFORE.hwpx AFTER.hwpx [--allow TAG=DELTA] [--max-changed N]` |
+| COM: save an HWPX edited by another tool through Hangul, verified | `python -B <skill>/scripts/hwp_com.py rebuild ORIGINAL.hwp EDITED.hwpx --out OUT.hwp` |
+| COM: page image (PNG), contact sheet of changed pages | `python -B <skill>/scripts/hwp_com.py render FILE.hwp --page 3 --out p3.png [--dpi 150 --clip X0,Y0,X1,Y1]` · `… layout-diff BEFORE AFTER --render-changed DIR` |
+| COM: convert many files, or only some PDF pages | `python -B <skill>/scripts/hwp_com.py convert A.hwp B.hwp --outdir DIR --to hwpx` · `… convert FILE.hwp --out FILE.pdf --pages 3-5` |
+| COM: refuse an edit that changes the page count | add `--expect-pages same` (or `N`) to `convert`, `replace`, `fill`, `rebuild`, or any XML-route command |
+| COM: unattended long job (signal, log, no progress noise) | add `--done-file DONE.txt --log RUN.log [--quiet]`; the last stdout line is always `RESULT OK|FAIL <cmd> exit=<n> pages=<n> out=<path>` |
+| COM: first lines of pages 40–60 only, as TSV | `python -B <skill>/scripts/hwp_com.py pages FILE.hwp --range 40-60 --tsv` |
+| Structure text with a table cell on one line | add `--merge-cells` to `text --structure` / `hwp_text.py --structure` / `info --structure` |
 | COM: pages, tables, field names/values of HWP or HWPX | `python -B <skill>/scripts/hwp_com.py info FILE.hwp --cells` (also `--structure`, `--breaks`, `--find TEXT`) |
 | COM: convert HWP ↔ HWPX, or to PDF | `python -B <skill>/scripts/hwp_com.py convert FILE.hwp --out FILE.hwpx` |
 | COM: replace text in the whole document | `python -B <skill>/scripts/hwp_com.py replace FILE.hwp OLD NEW` |
@@ -74,9 +90,18 @@ The XML route: position-specific `replace` (`--cell`, `--anchor`, `--nth`, `--af
 
 A hidden Hangul is given 180 seconds plus 30 per MB of the files involved (a 16 MB file: about 11 minutes); `--timeout N` sets another limit. Exit 3 means Hangul did not finish in time: either a dialog is waiting (rerun with `--visible`) or the file needs longer (`--timeout 1200`). End a leftover `Hwp.exe` first.
 
-`hwp_com.py` is composed from the recipes in the references and pyhwpx 1.7.2. Live-verified on Hangul 9.6.1 (pyhwpx 1.7.2, Windows 11) through `selftest`, 26/26 steps: launch/security module/quit, `info` (also with `--structure`, `--breaks`, `--find`), `convert` (HWP→HWPX, HWP→PDF, HWPX→HWP), whole-document `replace` (HWP and HWPX), `replace --pairs`, `replace --nth` and `--anchor`, `fill` (a field, cells by label and address, and a cell together with a field), `width`, `insert-after`, `join`, `page-break --on --in-place`, `move-range`, `delete-range`, `pages`, `layout-diff`, and Hangul reopening files edited by `hwpx_edit.py` (`replace --cell`, `width`, `fill`). Every step includes the forced-break comparison. The sample is a small generated document (one paragraph, a 2×2 table, one click-here field), so real documents can still surface cases it does not cover. Not exercised live: `--skip-missing`, `join --line-breaks`, `page-break --off`, documents with several sections, headers, or captions, the few-characters flag of `pages`, and large files with the size-based timeout. After an edit to a real document, open the result in Hangul and look at the layout. On a new machine or another Hangul version run `python -B <skill>/scripts/hwp_com.py selftest` once: it builds a sample document in a temp folder and prints PASS/FAIL per command. If a command stops with a COM error, report the failing call and fall back to the matching recipe.
+`hwp_com.py` is composed from the recipes in the references and pyhwpx 1.7.2. Live-verified on Hangul 9.6.1 (pyhwpx 1.7.2, Windows 11) through `selftest`, 26/26 steps (the 26 steps of 1.0.0; the 16 steps added in 1.1.0 are listed under Testing and have not been run live yet): launch/security module/quit, `info` (also with `--structure`, `--breaks`, `--find`), `convert` (HWP→HWPX, HWP→PDF, HWPX→HWP), whole-document `replace` (HWP and HWPX), `replace --pairs`, `replace --nth` and `--anchor`, `fill` (a field, cells by label and address, and a cell together with a field), `width`, `insert-after`, `join`, `page-break --on --in-place`, `move-range`, `delete-range`, `pages`, `layout-diff`, and Hangul reopening files edited by `hwpx_edit.py` (`replace --cell`, `width`, `fill`). Every step includes the forced-break comparison. The sample is a small generated document (one paragraph, a 3×3 table, one click-here field), so real documents can still surface cases it does not cover. Not exercised live: `--skip-missing`, `join --line-breaks`, `page-break --off`, documents with several sections, headers, or captions, the few-characters flag of `pages`, and large files with the size-based timeout. After an edit to a real document, open the result in Hangul and look at the layout. On a new machine or another Hangul version run `python -B <skill>/scripts/hwp_com.py selftest` once: it builds a sample document in a temp folder and prints PASS/FAIL per command. If a command stops with a COM error, report the failing call and fall back to the matching recipe.
 
 For other COM work (formatting, borders, pictures), write a script on top of `hwp_session` using the references below instead of rebuilding launch, security-module registration, and quit. Do not name that script after a standard-library module (`inspect.py`, `types.py`, `string.py`, …): Python would import it in place of the real module and pyhwpx fails to load. Before writing caret code to cut and paste paragraphs or to find the n-th occurrence, check whether a command above already does it.
+
+## Output locations
+
+- Scratch and check files (check PDFs, PNGs, temp HWPX, TSV lists, logs) go to the system temp folder or a dedicated work folder, never next to the deliverable.
+- The deliverable is `--out PATH`, else `<name>_edited.<ext>` beside the source. The original is never overwritten; `--in-place` only on a working copy made in this task.
+
+## Long jobs
+
+A big document takes minutes. Start the command with `--done-file <abs>/done.txt --log <abs>/run.log --expect-pages same`, then read `done.txt` (one `RESULT …` line, written on every exit path, also on timeout exit 3) instead of polling the process. `PROGRESS` lines go to stderr (`--quiet` hides them). A crashed run can leave a hidden `Hwp.exe`: `--kill-stale` ends only those that earlier runs of this tool started; `probe` lists running `Hwp.exe`.
 
 ## Version compatibility
 
@@ -158,7 +183,7 @@ COM requires Windows + Hangul. Elsewhere use [without-hangul.md](references/with
    - `python -B <skill>/scripts/hwpx_check.py sections SAMPLE.hwpx` — numeric section order (`section2` before `section10`).
    - `python -B <skill>/scripts/hwpx_check.py compare BEFORE.hwpx AFTER.hwpx` — exits 1 on geometry or per-cell text changes.
    - `python -B <skill>/scripts/hwp_text.py SAMPLE.hwp --out out.txt` — needs `pip install olefile`; confirm the UTF-8 round-trip report.
-3. COM smoke test (Windows + Hangul): `pip install pyhwpx pywin32`, then `python -B <skill>/scripts/hwp_com.py probe --launch` (launch, security module, quit) and `python -B <skill>/scripts/hwp_com.py selftest` (builds a sample document and runs info, convert, replace, field and cell fill, the Hangul-free HWPX edits reopened by Hangul, the list and position-specific replace, the paragraph commands, `pages`, and `layout-diff`; 26 steps, PASS/FAIL per step). On non-NEO versions, run the `hasattr` probes first.
+3. COM smoke test (Windows + Hangul): `pip install pyhwpx pywin32`, then `python -B <skill>/scripts/hwp_com.py probe --launch` (launch, security module, quit) and `python -B <skill>/scripts/hwp_com.py selftest` (builds a sample document and runs info, convert, replace, field and cell fill, the Hangul-free HWPX edits reopened by Hangul, the list and position-specific replace, the paragraph commands, `pages`, and `layout-diff`; 42 steps, PASS/FAIL per step; adds batch convert, the page-count guard, PDF page ranges, `pages --range --tsv`, `layout-diff` first divergence, `render`, `rebuild`, the guarded XML-route edits (`replace --pairs` with counts, `set-cell`, `delete-row`, `col-width`, `cell-margin`, `insert-before`, `renumber`), and `--done-file`). On non-NEO versions, run the `hasattr` probes first.
 4. If a run hangs, rerun with `visible=True` to see the blocking dialog; password-protected or 배포용 documents need the user.
 
 ## Observed in field use
