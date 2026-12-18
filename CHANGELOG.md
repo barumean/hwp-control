@@ -2,36 +2,53 @@
 
 ## [1.1.1] - 2026-12-18
 
-Fix from field use (`dev/improvements/feedback/field-feedback-bindata.md`).
+Fixes from field use (`dev/improvements/feedback/field-feedback-bindata.md`).
 
 - `hwpx_check.py verify-edit` and `hwp_com.py rebuild` compared BinData by
   entry name. Hangul renumbers BinData entries when it saves, so an unmodified
-  document with pictures failed and nothing was written (field report: 28
+  document with pictures failed and nothing was written (field reports: 28
   problems on a document whose 24 BinData entries and 45 pictures were all
-  unchanged). BinData is now compared by content (SHA-256): entries that were
-  only renamed, renumbered, duplicated, or merged pass, with a `NOTE` saying
-  so. Every object with an `instid` (picture, OLE object, shape with an image
-  fill) must still show the content it showed before; this also catches two
-  pictures swapped and a picture pointed at other BinData, which the old check
-  passed. `--allow bindata=N` now counts distinct contents.
+  unchanged; `보고자료양식`, where `image2.jpg` and `image3.jpg` traded names
+  after HWPX -> HWP -> HWPX). BinData is now compared by content (SHA-256):
+  entries that were only renamed, renumbered, duplicated, or merged pass, with
+  a `NOTE` saying so (no such `NOTE` when the names did not change). Every
+  object with an `instid` (picture, OLE object, shape with an image fill) must
+  still show the content it showed before; this also catches two pictures
+  swapped and a picture pointed at other BinData, which the old check passed.
+  When every picture position still shows the same content but instids now
+  name other objects (reassigned by a save), that is a `NOTE`, not a failure.
+  `--allow bindata=N` now counts distinct contents.
 - `identical_problems` (rebuild: EDITED vs the package Hangul saved) still
   compares only the number of BinData entries; its docstring now says so. A
   content check there waits for a live check that Hangul keeps picture bytes
   when it saves an externally edited file.
-- `verify_improvements.py`: B01.a (renamed or renumbered entries pass), B01.b
-  (replaced, missing, swapped, re-pointed, deleted pictures fail), B01.c
-  (a duplicated picture passes with `--allow pic=1`; new content needs
-  `--allow bindata=1`). All three fail on 1.1.0.
-- README and SKILL.md: `verify-edit` and `rebuild` compare BinData by content.
+- `--out` in a folder that does not exist: `hwp_com.py` ran Hangul and ended
+  with "Hangul did not write … (save_as returned False)"; `hwpx_edit.py`
+  finished the edit and then crashed (exit 1). Both now stop first with exit 2
+  and `output folder does not exist: …`; nothing is created.
+- `hwp_com.py --log` in a missing folder crashed before the `RESULT` line and
+  the done file; the folder is now created, as for `--done-file`. A log file
+  that cannot be opened ends with exit 2, a `RESULT` line, and the done file.
+- `selftest`: the sample gets two small pictures, and the `rebuild` step now
+  also requires them, so it exercises BinData (still 42 steps).
+- `verify_improvements.py`: B01.a (renamed or renumbered entries, references
+  that follow their images, reassigned instids: pass), B01.b (replaced,
+  missing, swapped, re-pointed, deleted pictures fail), B01.c (a duplicated
+  picture passes with `--allow pic=1`; new content needs `--allow bindata=1`),
+  B02.a (`--out` in a missing folder), B02.b (`--log` in a missing folder).
+- README and SKILL.md: `verify-edit` and `rebuild` compare BinData by content;
+  the `output folder does not exist` message; the selftest sample.
 
 ### Status (1.1.1)
 
-- Offline: `python dev/improvements/verify_improvements.py` → pass=67 fail=0
-  skip=1 (W60.a needs `--live`).
-- Not run on Hangul in this change. The field report's own fix (another
-  implementation of the same design) passed `rebuild` on the unmodified
-  45-picture document and `selftest` 42/42. The `selftest` sample still has no
-  picture, so `selftest` alone does not exercise this fix.
+- Offline: `python dev/improvements/verify_improvements.py` → pass=69 fail=0
+  skip=1 (W60.a needs `--live`). B01.a–c and B02.a–b fail on 1.1.0.
+- Not run on Hangul yet. The live test of 2026-12-18 ran 1.1.0 (`main`): its
+  `rebuild` failure on `보고자료양식` and the missing `NOTE` are 1.1.0
+  behaviour. The field report's own fix (another implementation of the same
+  design) passed `rebuild` on an unmodified 45-picture document and
+  `selftest` 42/42. Still to run live: `selftest` with the new sample
+  pictures, and `rebuild` on `보고자료양식`.
 
 ## [1.1.0] - 2026-12-16
 

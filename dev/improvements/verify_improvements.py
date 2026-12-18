@@ -21,7 +21,7 @@ Usage:
 Exit 0 when no check FAILs (SKIP is allowed), 1 otherwise, 2 on usage error.
 IDs: Rxx = regression of existing behaviour (must PASS before and after the
 work); Wxx = work-order items; Bxx = fixes of bugs found in field use
-(B01: dev/improvements/feedback/field-feedback-bindata.md). The verifier is
+(B01, B02: dev/improvements/feedback/field-feedback-bindata.md). The verifier is
 the contract: do not edit it to make a check pass. If a check is wrong, say so
 in the final report.
 """
@@ -1587,20 +1587,40 @@ def run_verify_edit(after, *allow):
     return res, kv(last_line(res.out, "RESULT"))
 
 
+def set_attrs(attr, values):
+    """Set `attr` of the fixture pictures by id: {"2001": "image2", ...}."""
+    def func(root):
+        for pid, value in values.items():
+            pic = picture_in_run(root, pid)[2]
+            (image_of(pic) if attr == "binaryItemIDRef" else pic).set(attr, value)
+    return func
+
+
 @check("B01.a", "verify-edit: BinData renamed or renumbered by a save (same pictures) passes")
 def b01a():
-    variants = {
-        "names swapped": bindata_variant(
+    variants = [
+        # entry names swapped, the manifest items follow the files
+        ("names swapped, hrefs follow", "renamed", bindata_variant(
             "b01a_swapped.hwpx", bindata={"BinData/image1.png": BLUE, "BinData/image2.png": RED},
-            hrefs={"image1": "BinData/image2.png", "image2": "BinData/image1.png"}),
-        "renumbered": bindata_variant(
+            hrefs={"image1": "BinData/image2.png", "image2": "BinData/image1.png"})),
+        ("renumbered", "renamed", bindata_variant(
             "b01a_renumbered.hwpx", bindata={"BinData/image1.png": BLUE, "BinData/image7.png": RED},
-            hrefs={"image1": "BinData/image7.png", "image2": "BinData/image1.png"}),
-    }
-    for label, path in variants.items():
+            hrefs={"image1": "BinData/image7.png", "image2": "BinData/image1.png"})),
+        # entry names swapped, the item ids stay with the names and every picture's
+        # binaryItemIDRef follows its image (the 2026-12-18 field case: image2.jpg and
+        # image3.jpg traded names after HWPX -> HWP -> HWPX)
+        ("names swapped, references follow", "renamed", bindata_variant(
+            "b01a_refs.hwpx", bindata={"BinData/image1.png": BLUE, "BinData/image2.png": RED},
+            section_func=set_attrs("binaryItemIDRef",
+                                   {"2001": "image2", "2002": "image1", "2003": "image2"}))),
+        # a save gave two pictures each other's instid; every position shows the same image
+        ("instids reassigned", "reassigned", bindata_variant(
+            "b01a_instids.hwpx", section_func=set_attrs("instid", {"2001": "2002", "2002": "2001"}))),
+    ]
+    for label, note, path in variants:
         res, result = run_verify_edit(path)
         require(res.code == 0 and result.get("bindata") == "same", f"{label}: {res!r}")
-        require("renamed" in res.out, f"{label}: no NOTE that entries were renamed: {res!r}")
+        require(note in res.out, f"{label}: no NOTE mentioning {note!r}: {res!r}")
 
 
 @check("B01.b", "verify-edit: replaced, missing, swapped, re-pointed, deleted pictures fail")
@@ -1646,6 +1666,41 @@ def b01c():
     res, result = run_verify_edit(new, "pic=1", "bindata=1")
     require(res.code == 0 and result.get("bindata") == "allowed",
             f"new picture with --allow bindata=1: {res!r}")
+
+
+# --------------------------------------------------------------------------
+# B02: output paths in folders that do not exist (field test 2026-12-18:
+# `--out` in a missing folder ended in "Hangul did not write ... (save_as
+# returned False)" after launching Hangul)
+# --------------------------------------------------------------------------
+
+@check("B02.a", "--out in a missing folder: exit 2 before any work, message names the folder")
+def b02a():
+    missing = workdir() / "b02_missing"
+    res = run("hwpx_edit.py", "replace", CTX["fixture"], "--cell", "0:3:2", "Draft", "X",
+              "--out", missing / "out.hwpx")
+    usage_error(res, "output folder does not exist")
+    require("Traceback" not in res.out + res.err, f"hwpx_edit traceback: {res!r}")
+    res = run("hwp_com.py", "convert", CTX["fixture"], "--out", missing / "out.hwp")
+    usage_error(res, "output folder does not exist")
+    require(last_line(res.out, "RESULT").startswith("RESULT FAIL convert exit=2"), repr(res))
+    require(not missing.exists(), "no folder may be created for --out")
+
+
+@check("B02.b", "hwp_com --log in a missing folder: the folder is created, RESULT stays last")
+def b02b():
+    log = workdir() / "b02_logs" / "sub" / "run.log"
+    res = run("hwp_com.py", "probe", "--log", log)
+    require(res.code == 0 and log.is_file(), f"--log in a new folder: {res!r}")
+    require(res.out.strip().splitlines()[-1].startswith("RESULT OK probe"), repr(res))
+    blocked = workdir() / "b02_blocked"
+    (blocked / "run.log").mkdir(parents=True)
+    done = blocked / "done.txt"
+    res = run("hwp_com.py", "probe", "--log", blocked / "run.log", "--done-file", done)
+    require(res.code == 2 and "--log" in res.out and "Traceback" not in res.out + res.err,
+            f"unwritable --log: {res!r}")
+    require(done.is_file() and done.read_text("utf-8").startswith("RESULT FAIL probe exit=2"),
+            "the done file must be written when --log cannot be opened")
 
 
 # --------------------------------------------------------------------------

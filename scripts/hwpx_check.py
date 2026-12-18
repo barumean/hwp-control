@@ -725,22 +725,28 @@ def _own_refs(elem):
 
 
 def bindata_contents(path):
-    """BinData of a package by content: (digests, objects).
+    """BinData of a package by content: (digests, objects, sequence).
 
     digests: {entry name: SHA-256} of the ZIP entries under BinData/.
     objects: {instid: [(tag, part, shown), ...]} for every object with an
     instid that references BinData (pictures, OLE objects, shapes with an
     image fill); `shown` is a tuple of (binaryItemIDRef, href, digest) in
     document order, href/digest None when the reference does not resolve.
+    sequence: the digest behind every binaryItemIDRef of the section and
+    master-page parts, in document order: what each picture position shows.
     """
     with zipfile.ZipFile(path) as zf:
         digests = {info.filename: _digest(zf, info) for info in zf.infolist()
                    if info.filename.startswith("BinData/") and not info.filename.endswith("/")}
         items = manifest_items(zf)
-        objects = {}
+        objects, sequence = {}, []
         for part in content_part_names(zf):
             for elem in ET.fromstring(zf.read(part)).iter():
-                if not isinstance(elem.tag, str) or elem.get("instid") is None:
+                if not isinstance(elem.tag, str):
+                    continue
+                if elem.get("binaryItemIDRef") is not None:
+                    sequence.append(digests.get(items.get(elem.get("binaryItemIDRef"))))
+                if elem.get("instid") is None:
                     continue
                 refs = _own_refs(elem)
                 if refs:
@@ -748,7 +754,7 @@ def bindata_contents(path):
                                   for ref in refs)
                     objects.setdefault(elem.get("instid"), []).append(
                         (_local(elem.tag), part, shown))
-    return digests, objects
+    return digests, objects, sequence
 
 
 def _shown_text(shown):
@@ -782,12 +788,15 @@ def bindata_check(before, after, allow=None):
     - Objects: every object present in both files (matched by instid) must
       still show a content it showed before. This catches swapped pictures
       and changed references, which leave the set of contents as it was.
-      Objects without an instid get only the content check.
+      Objects without an instid get only the content check. When every
+      picture position still shows what it showed before (same digest
+      sequence in document order), instids that now name other objects were
+      reassigned by a save: a NOTE, not a problem.
     Entries that were only renamed, renumbered, duplicated, or merged pass.
     """
     allow = allow or {}
-    old_digests, old_objects = bindata_contents(before)
-    new_digests, new_objects = bindata_contents(after)
+    old_digests, old_objects, old_sequence = bindata_contents(before)
+    new_digests, new_objects, new_sequence = bindata_contents(after)
     old_set, new_set = set(old_digests.values()), set(new_digests.values())
     gone = sorted(name for name, digest in old_digests.items() if digest not in new_set)
     added = sorted(name for name, digest in new_digests.items() if digest not in old_set)
@@ -798,6 +807,7 @@ def bindata_check(before, after, allow=None):
             problems += [f"BinData content removed: {name}" for name in gone]
             problems += [f"BinData content added: {name}" for name in added]
     common = set(old_objects) & set(new_objects)
+    mismatched = []
     for instid in sorted(common, key=_instid_order):
         now = {tuple(digest for _, _, digest in shown) for _, _, shown in new_objects[instid]}
         for tag, part, shown in old_objects[instid]:
@@ -806,10 +816,16 @@ def bindata_check(before, after, allow=None):
             was, is_now = _shown_text(shown), _shown_text(new_objects[instid][0][2])
             if was == is_now:
                 is_now += " (same name, other bytes)"
-            problems.append(f"{tag} instid={instid} in {part} shows other content: "
-                            f"{was} -> {is_now}")
+            mismatched.append(f"{tag} instid={instid} in {part} shows other content: "
+                              f"{was} -> {is_now}")
             break
     notes = []
+    if mismatched and old_sequence == new_sequence:
+        notes.append(f"NOTE: {len(mismatched)} object instid(s) now name other objects, but "
+                     "every picture position shows what it showed before (instids "
+                     "reassigned by a save)")
+        mismatched = []
+    problems += mismatched
     if old_digests != new_digests and not gone and not added:
         notes.append(f"NOTE: BinData entries renamed or regrouped ({len(old_digests)} -> "
                      f"{len(new_digests)}); every content is still present")

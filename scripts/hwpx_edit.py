@@ -1763,6 +1763,9 @@ def run(args):
                         "to overwrite a working copy on purpose, use --in-place")
     if not os.path.isfile(src):
         raise EditError(f"source not found: {src}")
+    if not os.path.isdir(os.path.dirname(out)):
+        raise EditError(f"output folder does not exist: {os.path.dirname(out)} "
+                        "(create it first, or give another --out)")
     check_args(args)
     return COMMANDS[args.cmd](args, src, out)
 

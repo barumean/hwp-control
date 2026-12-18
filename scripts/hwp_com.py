@@ -870,6 +870,9 @@ def resolve_paths(args, default_suffix=None):
                        "to overwrite a working copy on purpose, use --in-place")
     if out.suffix.lower() not in FORMATS:
         raise ComError(f"unsupported output type {out.suffix!r} (use .hwp, .hwpx, or .pdf)")
+    if not out.parent.is_dir():
+        raise ComError(f"output folder does not exist: {out.parent} "
+                       "(create it first, or give another --out)")
     candidate = out.with_name(out.stem + "_checking" + out.suffix)
     if candidate.exists():
         raise ComError(f"{candidate} already exists; move or delete it and rerun")
@@ -1800,13 +1803,27 @@ def cmd_fill(args):
                    notes + page_note(before["pages"], after["pages"]), after["pages"])
 
 
+def insert_sample_pictures(hwp, folder):
+    """Two small pictures of different colours in the current paragraph, then a
+    new paragraph. Two BinData entries let the rebuild step catch a check that
+    compares BinData by entry name (Hangul renumbers entries when it saves)."""
+    import imgutil
+    for name, rgb in (("selftest_red.png", (200, 30, 30)), ("selftest_blue.png", (30, 30, 200))):
+        png = Path(folder) / name
+        png.write_bytes(imgutil.write_png(8, 8, [bytes(rgb) * 8] * 8))
+        hwp.hwp.InsertPicture(Path=str(png), Embedded=True, sizeoption=0)
+    hwp.HAction.Run("BreakPara")
+
+
 def build_sample(hwp, path):
-    """Create a small document (paragraph, 3x3 table, click-here field) and save it."""
+    """Create a small document (paragraph, 3x3 table, two small pictures, click-here
+    field) and save it."""
     steps = (
         ("paragraph", lambda: (hwp.insert_text("hwp-control selftest Draft 가나다"),
                                hwp.HAction.Run("BreakPara"))),
         ("table", lambda: (hwp.create_table(3, 3), hwp.insert_text("Draft"),
                            hwp.HAction.Run("MoveDocEnd"), hwp.HAction.Run("BreakPara"))),
+        ("pictures", lambda: insert_sample_pictures(hwp, Path(path).parent)),
         ("field", lambda: hwp.create_field("name", "이름", "hwp-control selftest")),
     )
     for label, action in steps:
@@ -1884,8 +1901,16 @@ def cmd_selftest(args):
     if have_hwpx:
         text = chk.document_text(str(as_hwpx))
         tables = chk.table_specs(str(as_hwpx))
+        pictures = chk.object_inventory(str(as_hwpx))["bindata"]
         print(f"sample.hwpx: {text.count('Draft')} x 'Draft', {len(tables)} table(s), "
-              f"table 0 width {tables[0]['width'] if tables else 'n/a'} HU")
+              f"table 0 width {tables[0]['width'] if tables else 'n/a'} HU, "
+              f"{pictures} BinData entr(ies)")
+
+        def rebuilt_with_pictures(out):
+            if pictures < 2:
+                print(f"the sample holds {pictures} BinData entr(ies); this step needs the "
+                      "two sample pictures (see 'sample: could not add pictures' above)")
+            return "VERIFY-EDIT OK" in out and pictures >= 2
         step("replace (hwpx)", com, ["replace", as_hwpx, "Draft", "Final",
                                      "--out", work / "replaced.hwpx"],
              lambda out: "Draft" not in chk.document_text(str(work / "replaced.hwpx")))
@@ -1901,7 +1926,7 @@ def cmd_selftest(args):
             step("rebuild", com,
                  ["rebuild", as_hwpx, cell, "--out", work / "rebuilt.hwp",
                   "--max-changed", "1"],
-                 lambda out: "VERIFY-EDIT OK" in out)
+                 rebuilt_with_pictures)
         labeled = work / "labeled.hwpx"
         if step("hwpx_edit fill (no Hangul)", hwpx_edit.main,
                 ["fill", as_hwpx, "Draft=홍길동", "--cell", "0:1:1=총무팀",
@@ -2227,7 +2252,14 @@ def main(argv=None):
             raise
         RUN.update(cmd=args.cmd, start=now, quiet=args.quiet, done_file=args.done_file)
         if args.log:
-            log = open(args.log, "w", encoding="utf-8", newline="")
+            try:  # like --done-file, a missing folder is created
+                log_path = Path(args.log).resolve()
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log = open(log_path, "w", encoding="utf-8", newline="")
+            except OSError as exc:
+                print(f"ERROR: cannot write the --log file {args.log}: {exc}")
+                finish(2)
+                return 2
             RUN["log"] = log
             sys.stdout, sys.stderr = Tee(sys.stdout, log), Tee(sys.stderr, log)
         progress(f"start {args.cmd}")
