@@ -32,7 +32,7 @@
 | 필요 패키지 명시 | ✅ | pyhwpx, pywin32, olefile, Python 3.9+; 환경 점검용 `probe` |
 | 스크립트 문서화 | ✅ | 모듈 docstring에 사용법과 의미 |
 | Windows식 경로(`\`) 없음 | △ | `SKILL.md:181`. 레지스트리 키의 `\`는 정상 |
-| 중요 작업의 검증 단계와 반복 확인 | ✅ | `verify-edit`, `layout-diff`, `--expect-pages`. 단 `verify-edit`의 BinData 비교에 오판정 버그가 있음 ([field-feedback-bindata.md](field-feedback-bindata.md)) |
+| 중요 작업의 검증 단계와 반복 확인 | ✅ | `verify-edit`, `layout-diff`, `--expect-pages`. 단 `verify-edit`의 BinData 비교에 오판정 버그가 있었음, 1.1.1에서 수정 ([field-feedback-bindata.md](field-feedback-bindata.md)) |
 | 평가 3개 이상 | ❌ | 스크립트 테스트만 있음 (R6) |
 | Haiku·Sonnet·Opus로 테스트 | ❌ | 기록 없음 (R6) |
 | 실제 사용 시나리오로 테스트 | ✅ | 16~80MB 실제 보고서로 받은 현장 피드백 |

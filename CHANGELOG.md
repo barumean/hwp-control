@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.1.1] - 2026-12-18
+
+Fix from field use (`dev/improvements/feedback/field-feedback-bindata.md`).
+
+- `hwpx_check.py verify-edit` and `hwp_com.py rebuild` compared BinData by
+  entry name. Hangul renumbers BinData entries when it saves, so an unmodified
+  document with pictures failed and nothing was written (field report: 28
+  problems on a document whose 24 BinData entries and 45 pictures were all
+  unchanged). BinData is now compared by content (SHA-256): entries that were
+  only renamed, renumbered, duplicated, or merged pass, with a `NOTE` saying
+  so. Every object with an `instid` (picture, OLE object, shape with an image
+  fill) must still show the content it showed before; this also catches two
+  pictures swapped and a picture pointed at other BinData, which the old check
+  passed. `--allow bindata=N` now counts distinct contents.
+- `identical_problems` (rebuild: EDITED vs the package Hangul saved) still
+  compares only the number of BinData entries; its docstring now says so. A
+  content check there waits for a live check that Hangul keeps picture bytes
+  when it saves an externally edited file.
+- `verify_improvements.py`: B01.a (renamed or renumbered entries pass), B01.b
+  (replaced, missing, swapped, re-pointed, deleted pictures fail), B01.c
+  (a duplicated picture passes with `--allow pic=1`; new content needs
+  `--allow bindata=1`). All three fail on 1.1.0.
+- README and SKILL.md: `verify-edit` and `rebuild` compare BinData by content.
+
+### Status (1.1.1)
+
+- Offline: `python dev/improvements/verify_improvements.py` → pass=67 fail=0
+  skip=1 (W60.a needs `--live`).
+- Not run on Hangul in this change. The field report's own fix (another
+  implementation of the same design) passed `rebuild` on the unmodified
+  45-picture document and `selftest` 42/42. The `selftest` sample still has no
+  picture, so `selftest` alone does not exercise this fix.
+
 ## [1.1.0] - 2026-12-16
 
 Phase 0 — foundation (work order `dev/improvements/WORK_ORDER.md`).

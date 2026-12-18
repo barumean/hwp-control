@@ -27,7 +27,9 @@ unless every change is accepted by an exact `--allow TAG=DELTA`.
 `verify-edit` checks an edited package in one step (manifest, objects,
 BinData, forced breaks, paragraph diff) and ends with `RESULT OK|FAIL
 verify-edit changed=N objects=same|allowed|diff bindata=... breaks=...
-manifest=ok|bad`.
+manifest=ok|bad`. BinData is compared by content, not by entry name (Hangul
+renumbers the entries when it saves), and every picture or other object with
+an instid must still show the content it showed before.
 `captions`, `numbered` and `refs` apply the caption numbering model: objects
 with numberingType != NONE take the next number of their type in document
 order (nested ones included), hp:newNum resets it, a caption's autoNum shows
@@ -61,6 +63,7 @@ structural problem. Import the functions to build custom verification
 gates.
 """
 import difflib
+import hashlib
 import json
 import re
 import sys
@@ -685,6 +688,138 @@ def bindata_bytes(path):
                 if info.filename.startswith("BinData/") and not info.filename.endswith("/")}
 
 
+# BinData by content. Hangul renumbers BinData entries when it saves (the same
+# picture can come back as image7.png instead of image3.png), so entry names
+# say nothing about whether a picture changed; compare SHA-256 digests.
+
+def _digest(zf, info):
+    """SHA-256 of one ZIP entry, read in 1 MiB chunks (pictures can be tens of MB)."""
+    digest = hashlib.sha256()
+    with zf.open(info) as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def manifest_items(zf):
+    """{item id: href} from Contents/content.hpf ({} when it is missing)."""
+    if "Contents/content.hpf" not in zf.namelist():
+        return {}
+    root = ET.fromstring(zf.read("Contents/content.hpf"))
+    return {el.get("id"): el.get("href") for el in root.iter()
+            if isinstance(el.tag, str) and _local(el.tag) == "item"}
+
+
+def _own_refs(elem):
+    """binaryItemIDRef values under elem in document order, not entering nested
+    objects that carry their own instid (a picture inside a group or a cell)."""
+    refs, stack = [], [elem]
+    while stack:
+        node = stack.pop()
+        ref = node.get("binaryItemIDRef")
+        if ref is not None:
+            refs.append(ref)
+        stack.extend(child for child in reversed(node)
+                     if isinstance(child.tag, str) and child.get("instid") is None)
+    return refs
+
+
+def bindata_contents(path):
+    """BinData of a package by content: (digests, objects).
+
+    digests: {entry name: SHA-256} of the ZIP entries under BinData/.
+    objects: {instid: [(tag, part, shown), ...]} for every object with an
+    instid that references BinData (pictures, OLE objects, shapes with an
+    image fill); `shown` is a tuple of (binaryItemIDRef, href, digest) in
+    document order, href/digest None when the reference does not resolve.
+    """
+    with zipfile.ZipFile(path) as zf:
+        digests = {info.filename: _digest(zf, info) for info in zf.infolist()
+                   if info.filename.startswith("BinData/") and not info.filename.endswith("/")}
+        items = manifest_items(zf)
+        objects = {}
+        for part in content_part_names(zf):
+            for elem in ET.fromstring(zf.read(part)).iter():
+                if not isinstance(elem.tag, str) or elem.get("instid") is None:
+                    continue
+                refs = _own_refs(elem)
+                if refs:
+                    shown = tuple((ref, items.get(ref), digests.get(items.get(ref)))
+                                  for ref in refs)
+                    objects.setdefault(elem.get("instid"), []).append(
+                        (_local(elem.tag), part, shown))
+    return digests, objects
+
+
+def _shown_text(shown):
+    """Entry names an object shows, for messages ('-' when it shows nothing)."""
+    names = []
+    for ref, href, digest in shown:
+        if href is None:
+            names.append(f"{ref} (no manifest item)")
+        elif digest is None:
+            names.append(f"{href} (missing)")
+        else:
+            names.append(href)
+    return ", ".join(names) or "-"
+
+
+def _instid_order(instid):
+    try:
+        return (0, int(instid), "")
+    except ValueError:
+        return (1, 0, instid)
+
+
+def bindata_check(before, after, allow=None):
+    """Compare the BinData of `after` with `before` by content, not by name.
+
+    Returns (notes, problems, status), status same|allowed|diff.
+    - Contents: a content that disappeared or appeared is a problem unless
+      the number of distinct contents changed by exactly allow["bindata"]; one
+      disappearing while another appears (a replaced picture) is always a
+      problem.
+    - Objects: every object present in both files (matched by instid) must
+      still show a content it showed before. This catches swapped pictures
+      and changed references, which leave the set of contents as it was.
+      Objects without an instid get only the content check.
+    Entries that were only renamed, renumbered, duplicated, or merged pass.
+    """
+    allow = allow or {}
+    old_digests, old_objects = bindata_contents(before)
+    new_digests, new_objects = bindata_contents(after)
+    old_set, new_set = set(old_digests.values()), set(new_digests.values())
+    gone = sorted(name for name, digest in old_digests.items() if digest not in new_set)
+    added = sorted(name for name, digest in new_digests.items() if digest not in old_set)
+    problems = []
+    if gone or added:
+        net = len(new_set - old_set) - len(old_set - new_set)
+        if (gone and added) or net != allow.get("bindata", 0):
+            problems += [f"BinData content removed: {name}" for name in gone]
+            problems += [f"BinData content added: {name}" for name in added]
+    common = set(old_objects) & set(new_objects)
+    for instid in sorted(common, key=_instid_order):
+        now = {tuple(digest for _, _, digest in shown) for _, _, shown in new_objects[instid]}
+        for tag, part, shown in old_objects[instid]:
+            if tuple(digest for _, _, digest in shown) in now:
+                continue
+            was, is_now = _shown_text(shown), _shown_text(new_objects[instid][0][2])
+            if was == is_now:
+                is_now += " (same name, other bytes)"
+            problems.append(f"{tag} instid={instid} in {part} shows other content: "
+                            f"{was} -> {is_now}")
+            break
+    notes = []
+    if old_digests != new_digests and not gone and not added:
+        notes.append(f"NOTE: BinData entries renamed or regrouped ({len(old_digests)} -> "
+                     f"{len(new_digests)}); every content is still present")
+    if old_objects and new_objects and not common:
+        notes.append("NOTE: no object instid matches between the two files; the per-object "
+                     "BinData check was skipped")
+    status = "diff" if problems else ("allowed" if gone or added else "same")
+    return notes, problems, status
+
+
 # --------------------------------------------------------------------------
 # Captions and numbering model (captions, numbered, refs; renumber/numbering)
 # --------------------------------------------------------------------------
@@ -940,7 +1075,9 @@ def verify_edit(before, after, allow=None, max_changed=None, diff_cap=40):
     """One-step check of an edited HWPX `after` against the original `before`.
 
     Checks: manifest of `after`, object inventory (deltas must match `allow`,
-    a {key: delta} dict), BinData bytes, forced breaks, paragraph text diff.
+    a {key: delta} dict), BinData by content and per object (`bindata_check`;
+    `allow["bindata"]` is the expected change in distinct contents), forced
+    breaks, paragraph text diff.
     changed = sum over non-equal opcodes of max(removed, added) paragraphs.
     Fails when objects or bindata differ (beyond `allow`), the manifest is
     bad, or changed > max_changed (None = no limit). Forced break changes are
@@ -960,19 +1097,11 @@ def verify_edit(before, after, allow=None, max_changed=None, diff_cap=40):
     delta_lines, problems = inventory_check(old_inv, new_inv, allow, keys=INVENTORY_TAGS)
     objects = "diff" if problems else ("allowed" if delta_lines else "same")
 
-    old_bin, new_bin = bindata_bytes(before), bindata_bytes(after)
-    altered = sorted(n for n in set(old_bin) & set(new_bin) if old_bin[n] != new_bin[n])
-    added, removed = sorted(set(new_bin) - set(old_bin)), sorted(set(old_bin) - set(new_bin))
-    bin_problems = [f"BinData {n} content changed" for n in altered]
-    if added or removed:
-        net = len(added) - len(removed)
-        if (added and removed) or net != allow.get("bindata", 0):
-            bin_problems += [f"BinData {n} added" for n in added]
-            bin_problems += [f"BinData {n} removed" for n in removed]
-    bindata = "diff" if bin_problems else ("allowed" if added or removed else "same")
+    bin_notes, bin_problems, bindata = bindata_check(before, after, allow)
 
     lines = [f"PROBLEM: {p}" for p in manifest]
     lines += delta_lines
+    lines += bin_notes
     lines += [f"PROBLEM: {p}" for p in problems + bin_problems]
     shown = text + moved
     lines += shown[:diff_cap]
@@ -994,9 +1123,13 @@ def verify_edit(before, after, allow=None, max_changed=None, diff_cap=40):
 
 def identical_problems(first, second):
     """Differences between two HWPX files that should hold the same document:
-    paragraph text, tables (geometry and cell text), forced breaks, object
-    inventory, BinData. [] when identical. (hwp_com rebuild: EDITED vs the
-    package Hangul saved from it.)"""
+    paragraph text, tables (geometry and cell text), forced breaks, and the
+    object inventory, which counts BinData entries but does not compare their
+    content: whether Hangul keeps picture bytes unchanged when it saves an
+    externally edited file has not been checked live, so a content check here
+    could fail on every picture. [] when identical. (hwp_com rebuild: EDITED
+    vs the package Hangul saved from it; ORIGINAL vs the result goes through
+    verify_edit, which compares BinData by content.)"""
     a_roots, b_roots = section_roots(first), section_roots(second)
     problems = [f"text {line}" for line in diff_lines(a_roots, b_roots)]
     problems += compare_tables(table_specs(first), table_specs(second))
@@ -1229,9 +1362,12 @@ def run_new_command(cmd, argv):
                         help="accept this exact change of a count (repeatable)")
     elif cmd == "verify-edit":
         ap.description = ("Check an edited HWPX against the original: manifest, object "
-                          "inventory, BinData, forced breaks, paragraph diff. Last line "
-                          "`RESULT OK|FAIL verify-edit changed=N objects=... bindata=... "
-                          "breaks=... manifest=...`; exit 1 on FAIL.")
+                          "inventory, BinData, forced breaks, paragraph diff. BinData is "
+                          "compared by content, not by entry name, and every object with "
+                          "an instid must still show the picture it showed before. Last "
+                          "line `RESULT OK|FAIL verify-edit changed=N objects=... "
+                          "bindata=... breaks=... manifest=...`; exit 1 on FAIL. "
+                          "--allow bindata=N accepts N more (or fewer) distinct contents.")
         ap.add_argument("file", metavar="BEFORE")
         ap.add_argument("after", metavar="AFTER")
         ap.add_argument("--allow", action="append", default=[], metavar="TAG=DELTA",

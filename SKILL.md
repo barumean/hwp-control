@@ -54,8 +54,8 @@ Start with `python -B <skill>/scripts/hwp_com.py probe` when you do not yet know
 | Add a paragraph before an anchor | `python -B <skill>/scripts/hwpx_edit.py insert-before FILE.hwpx ANCHOR TEXT` |
 | Caption numbers: list, check, restart, switch numbering | `python -B <skill>/scripts/hwpx_check.py captions FILE.hwpx` · `… numbered FILE.hwpx` · `… refs FILE.hwpx` · `hwpx_edit.py renumber FILE.hwpx --restart "1. 개요" [--type all]` · `… numbering FILE.hwpx --in-cells --type NONE` |
 | Count objects (tables, pictures, equations, …), lint layout risks | `python -B <skill>/scripts/hwpx_check.py objects FILE.hwpx` (`objects BEFORE AFTER --allow pic=-1`) · `… lint FILE.hwpx` |
-| One-step check of an edit made by any tool | `python -B <skill>/scripts/hwpx_check.py verify-edit BEFORE.hwpx AFTER.hwpx [--allow TAG=DELTA] [--max-changed N]` |
-| COM: save an HWPX edited by another tool through Hangul, verified | `python -B <skill>/scripts/hwp_com.py rebuild ORIGINAL.hwp EDITED.hwpx --out OUT.hwp` |
+| One-step check of an edit made by any tool (BinData compared by content, not by name) | `python -B <skill>/scripts/hwpx_check.py verify-edit BEFORE.hwpx AFTER.hwpx [--allow TAG=DELTA] [--max-changed N]` |
+| COM: save an HWPX edited by another tool through Hangul, verified (BinData by content: entries Hangul renumbers still pass) | `python -B <skill>/scripts/hwp_com.py rebuild ORIGINAL.hwp EDITED.hwpx --out OUT.hwp` |
 | COM: page image (PNG), contact sheet of changed pages | `python -B <skill>/scripts/hwp_com.py render FILE.hwp --page 3 --out p3.png [--dpi 150 --clip X0,Y0,X1,Y1]` · `… layout-diff BEFORE AFTER --render-changed DIR` |
 | COM: convert many files, or only some PDF pages | `python -B <skill>/scripts/hwp_com.py convert A.hwp B.hwp --outdir DIR --to hwpx` · `… convert FILE.hwp --out FILE.pdf --pages 3-5` |
 | COM: refuse an edit that changes the page count | add `--expect-pages same` (or `N`) to `convert`, `replace`, `fill`, `rebuild`, or any XML-route command |

@@ -2138,7 +2138,8 @@ def build_parser():
                      help="output .hwp or .hwpx (never ORIGINAL)")
     cmd.add_argument("--allow", action="append", default=[], metavar="TAG=DELTA",
                      help="object count change the edit is meant to make, e.g. pic=-1 "
-                          "(repeatable; tags as hwpx_check.py objects prints them)")
+                          "(repeatable; tags as hwpx_check.py objects prints them; "
+                          "bindata=N counts distinct picture contents, not entries)")
     cmd.add_argument("--max-changed", type=int, metavar="N",
                      help="fail when more than N paragraphs changed against ORIGINAL")
     add_expect_pages(cmd)

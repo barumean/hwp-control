@@ -387,6 +387,7 @@ python scripts/hwp_com.py fill 신청서.hwp 성명=홍길동 소속=총무팀 -
   ```
 
 - 자동 검증은 글자, 표 구조, 강제 쪽 나눔 위치를 봅니다. 쪽수가 달라지면 `NOTE:`로 알려주고, 어느 쪽부터 달라졌는지는 `hwp_com.py layout-diff`로 볼 수 있습니다. 줄 넘침이나 글자 겹침 같은 모양은 결과 파일을 한글에서 열어 직접 확인하세요.
+- `verify-edit`와 `rebuild`는 그림 데이터(BinData)를 파일 이름이 아니라 내용으로 비교합니다. 한글은 저장하면서 BinData 이름을 다시 매기므로, 이름만 바뀌고 내용이 같으면 통과하고 `NOTE:`로 알려줍니다. 그림 내용이 바뀌었거나, 빠졌거나, 두 그림이 서로 뒤바뀌었거나, 그림이 다른 그림 데이터를 가리키게 되었으면 실패합니다. 그림을 새로 넣는 편집이면 `--allow pic=1`을 붙이고, 그 그림이 문서에 없던 그림 데이터라면 `--allow bindata=1`도 붙입니다.
 
 ### 6. 막힐 때
 
@@ -464,7 +465,7 @@ python scripts/hwp_com.py replace FILE.hwp OLD NEW --nth 2     # hwpx_edit.py와
 python scripts/hwp_com.py delete-range FILE.hwp 시작 끝         # 문단 명령·page-break·width도 같은 이름으로 .hwp에
 python scripts/hwp_com.py fill    FILE.hwp 성명=홍길동          # 누름틀(없으면 '성명' 오른쪽 빈 칸) 채우기 + 자동 검증
 python scripts/hwp_com.py replace FILE.hwp OLD NEW --visible   # 한글 창을 보이게 실행 (대화상자 확인용)
-python scripts/hwp_com.py rebuild  원본.hwp 편집본.hwpx --out 결과.hwp    # 다른 도구로 고친 HWPX를 한글로 저장하고 원본과 비교 검증
+python scripts/hwp_com.py rebuild  원본.hwp 편집본.hwpx --out 결과.hwp    # 다른 도구로 고친 HWPX를 한글로 저장하고 원본과 비교 검증 (BinData는 이름이 아니라 내용으로 비교)
 python scripts/hwp_com.py render   FILE.hwp --page 3 --out p3.png       # 쪽 이미지(PNG) (--pages A-B --outdir DIR, --dpi, --clip)
 python scripts/hwp_com.py layout-diff BEFORE.hwp AFTER.hwp --render-changed DIR   # 달라진 쪽 이미지와 비교 시트
 python scripts/hwp_com.py convert A.hwp B.hwp --outdir DIR --to hwpx   # 여러 파일 변환 (한 번의 한글 실행)

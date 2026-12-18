@@ -20,11 +20,14 @@ Usage:
 
 Exit 0 when no check FAILs (SKIP is allowed), 1 otherwise, 2 on usage error.
 IDs: Rxx = regression of existing behaviour (must PASS before and after the
-work); Wxx = work-order items. The verifier is the contract: do not edit it to
-make a check pass. If a check is wrong, say so in the final report.
+work); Wxx = work-order items; Bxx = fixes of bugs found in field use
+(B01: dev/improvements/feedback/field-feedback-bindata.md). The verifier is
+the contract: do not edit it to make a check pass. If a check is wrong, say so
+in the final report.
 """
 import argparse
 import ast
+import copy
 import importlib
 import io
 import json
@@ -1494,6 +1497,155 @@ def w53a():
     readme = (ROOT / "README.md").read_text("utf-8")
     for name in ("replace-batch", "set-cell", "captions", "verify-edit", "rebuild"):
         require(name in readme, f"README.md does not mention {name}")
+
+
+# --------------------------------------------------------------------------
+# B01: verify-edit compares BinData by content (field-feedback-bindata.md)
+#
+# The fixture holds BinData/image1.png (red, item image1) and image2.png (blue,
+# item image2); pictures 2001 and 2003 show image1, the in-cell picture 2002
+# shows image2 (id = instid). Hangul renumbers BinData entries when it saves,
+# so a copy whose entries carry other names but whose pictures still show the
+# same images must pass, and every real change to a picture must still fail.
+# --------------------------------------------------------------------------
+
+RED, BLUE, GREEN = tiny_png(), tiny_png((30, 30, 200)), tiny_png((0, 160, 0))
+IMAGE3_ITEM = '<opf:item id="image3" href="BinData/image3.png" media-type="image/png" isEmbeded="1"/>'
+
+
+def bindata_variant(name, bindata=None, hrefs=None, extra_items="", section_func=None):
+    """A copy of the fixture: BinData entries replaced by `bindata` ({entry: bytes};
+    None keeps them), manifest items re-pointed by `hrefs` ({item id: href}),
+    `extra_items` appended to the manifest, section0.xml changed by section_func(root)."""
+    dst = workdir() / name
+    with zipfile.ZipFile(CTX["fixture"]) as zin, zipfile.ZipFile(dst, "w") as zout:
+        for item in zin.infolist():
+            if bindata is not None and item.filename.startswith("BinData/"):
+                continue
+            data = zin.read(item.filename)
+            if item.filename == "Contents/content.hpf":
+                text = data.decode("utf-8")
+                for item_id, href in (hrefs or {}).items():
+                    old = f'id="{item_id}" href="BinData/{item_id}.png"'
+                    require(text.count(old) == 1, f"fixture manifest lacks {old}")
+                    text = text.replace(old, f'id="{item_id}" href="{href}"')
+                data = text.replace("</opf:manifest>", extra_items + "</opf:manifest>").encode()
+            elif item.filename == "Contents/section0.xml" and section_func:
+                root = ET.fromstring(data)
+                section_func(root)
+                data = ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+            zout.writestr(item, data)
+        for entry, data in (bindata or {}).items():
+            zout.writestr(zipfile.ZipInfo(entry, date_time=(2026, 1, 2, 3, 4, 6)), data)
+    return dst
+
+
+def picture_in_run(root, pid):
+    """(run, index, pic) of the fixture picture whose id is `pid`."""
+    for run_el in root.iter(HP + "run"):
+        for index, child in enumerate(list(run_el)):
+            if child.tag == HP + "pic" and child.get("id") == pid:
+                return run_el, index, child
+    raise Fail(f"picture {pid} is not in the fixture")
+
+
+def image_of(pic):
+    return next(el for el in pic.iter() if el.get("binaryItemIDRef") is not None)
+
+
+def repoint(pid, item_id):
+    def func(root):
+        image_of(picture_in_run(root, pid)[2]).set("binaryItemIDRef", item_id)
+    return func
+
+
+def remove_picture(pid):
+    def func(root):
+        run_el, _, pic = picture_in_run(root, pid)
+        run_el.remove(pic)
+    return func
+
+
+def duplicate_picture(pid, new_id, item_id):
+    """Insert a copy of picture `pid` right after it, with id/instid `new_id`,
+    showing manifest item `item_id`."""
+    def func(root):
+        run_el, index, pic = picture_in_run(root, pid)
+        twin = copy.deepcopy(pic)
+        twin.set("id", new_id)
+        twin.set("instid", new_id)
+        image_of(twin).set("binaryItemIDRef", item_id)
+        run_el.insert(index + 1, twin)
+    return func
+
+
+def run_verify_edit(after, *allow):
+    args = ["verify-edit", CTX["fixture"], after]
+    for spec in allow:
+        args += ["--allow", spec]
+    res = run("hwpx_check.py", *args)
+    return res, kv(last_line(res.out, "RESULT"))
+
+
+@check("B01.a", "verify-edit: BinData renamed or renumbered by a save (same pictures) passes")
+def b01a():
+    variants = {
+        "names swapped": bindata_variant(
+            "b01a_swapped.hwpx", bindata={"BinData/image1.png": BLUE, "BinData/image2.png": RED},
+            hrefs={"image1": "BinData/image2.png", "image2": "BinData/image1.png"}),
+        "renumbered": bindata_variant(
+            "b01a_renumbered.hwpx", bindata={"BinData/image1.png": BLUE, "BinData/image7.png": RED},
+            hrefs={"image1": "BinData/image7.png", "image2": "BinData/image1.png"}),
+    }
+    for label, path in variants.items():
+        res, result = run_verify_edit(path)
+        require(res.code == 0 and result.get("bindata") == "same", f"{label}: {res!r}")
+        require("renamed" in res.out, f"{label}: no NOTE that entries were renamed: {res!r}")
+
+
+@check("B01.b", "verify-edit: replaced, missing, swapped, re-pointed, deleted pictures fail")
+def b01b():
+    cases = [
+        ("replaced", "2002", bindata_variant(
+            "b01b_replaced.hwpx", bindata={"BinData/image1.png": RED, "BinData/image2.png": GREEN})),
+        ("missing", "2002", bindata_variant(
+            "b01b_missing.hwpx", bindata={"BinData/image1.png": RED})),
+        ("swapped", "2001", bindata_variant(
+            "b01b_swapped.hwpx",
+            hrefs={"image1": "BinData/image2.png", "image2": "BinData/image1.png"})),
+        ("re-pointed", "2002", bindata_variant(
+            "b01b_repointed.hwpx", section_func=repoint("2002", "image1"))),
+    ]
+    for label, instid, path in cases:
+        res, result = run_verify_edit(path)
+        require(res.code == 1 and result.get("bindata") == "diff", f"{label}: {res!r}")
+        require(f"instid={instid}" in res.out, f"{label}: no PROBLEM naming picture {instid}: {res!r}")
+    deleted = bindata_variant("b01b_deleted.hwpx", section_func=remove_picture("2002"))
+    res, result = run_verify_edit(deleted)
+    require(res.code == 1 and result.get("objects") == "diff", f"deleted: {res!r}")
+
+
+@check("B01.c", "verify-edit: a duplicated picture passes with --allow pic=1; new content "
+       "needs --allow bindata=1")
+def b01c():
+    twin = bindata_variant(
+        "b01c_twin.hwpx",
+        bindata={"BinData/image1.png": RED, "BinData/image2.png": BLUE, "BinData/image3.png": BLUE},
+        extra_items=IMAGE3_ITEM, section_func=duplicate_picture("2002", "2004", "image3"))
+    res, result = run_verify_edit(twin, "pic=1")
+    require(res.code == 0 and result.get("bindata") == "same", f"duplicate: {res!r}")
+    res, _ = run_verify_edit(twin)
+    require(res.code == 1, f"duplicate without --allow pic=1 must fail: {res!r}")
+    new = bindata_variant(
+        "b01c_new.hwpx",
+        bindata={"BinData/image1.png": RED, "BinData/image2.png": BLUE, "BinData/image3.png": GREEN},
+        extra_items=IMAGE3_ITEM, section_func=duplicate_picture("2002", "2004", "image3"))
+    res, result = run_verify_edit(new, "pic=1")
+    require(res.code == 1 and result.get("bindata") == "diff",
+            f"new picture without --allow bindata=1: {res!r}")
+    res, result = run_verify_edit(new, "pic=1", "bindata=1")
+    require(res.code == 0 and result.get("bindata") == "allowed",
+            f"new picture with --allow bindata=1: {res!r}")
 
 
 # --------------------------------------------------------------------------
